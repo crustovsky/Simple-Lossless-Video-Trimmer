@@ -13,7 +13,17 @@ FetchContent_Declare(
   GIT_TAG v1.92.0
   GIT_SHALLOW ON
 )
-FetchContent_MakeAvailable(imgui)
+FetchContent_Declare(
+  json
+  URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+)
+FetchContent_Declare(
+  catch2
+  GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+  GIT_TAG v3.7.1
+  GIT_SHALLOW ON
+)
+FetchContent_MakeAvailable(imgui json catch2)
 
 # Dear ImGui ships no CMakeLists; build it plus the glfw+opengl3 backends.
 add_library(imgui STATIC
@@ -38,9 +48,26 @@ find_package(OpenGL REQUIRED)
 
 target_link_libraries(imgui PUBLIC PkgConfig::glfw3 OpenGL::GL)
 
+# UI-free logic (model, later cutter/waveform); shared by the app and tests.
+add_library(trimmer_core STATIC
+  src/model.cpp
+)
+target_include_directories(trimmer_core PUBLIC src)
+target_link_libraries(trimmer_core PUBLIC nlohmann_json::nlohmann_json)
+target_compile_options(trimmer_core PRIVATE -Wall -Wextra)
+
 add_executable(trimmer
   src/main.cpp
 )
-target_link_libraries(trimmer PRIVATE imgui PkgConfig::mpv PkgConfig::epoxy)
+target_link_libraries(trimmer PRIVATE trimmer_core imgui PkgConfig::mpv
+                      PkgConfig::epoxy)
 target_compile_definitions(trimmer PRIVATE GLFW_INCLUDE_NONE)
 target_compile_options(trimmer PRIVATE -Wall -Wextra)
+
+enable_testing()
+add_executable(trimmer_tests
+  tests/test_model.cpp
+)
+target_link_libraries(trimmer_tests PRIVATE trimmer_core Catch2::Catch2WithMain)
+target_compile_options(trimmer_tests PRIVATE -Wall -Wextra)
+add_test(NAME trimmer_tests COMMAND trimmer_tests)

@@ -182,5 +182,13 @@ against a generated 30s H.264/AAC clip (video detected, playback advanced
 in real time, clean shutdown). Not yet validated interactively: scrub
 feel, zoom feel, and fractional-scaling crispness on a >1 scale monitor.
 
-Next: interactive validation, then the port order from "Spike": model
-(+tests) -> cutter (+tests) -> timeline -> waveform -> polish to parity.
+**model ported** (`src/model.{h,cpp}`, `tests/test_model.cpp`): all
+segment ops, undo/redo, and the sidecar, with every Python test case
+mirrored in Catch2 (`ctest` or `./build/trimmer_tests`). Sidecar output
+uses `nlohmann::ordered_json` and was verified **byte-identical** to the
+Python app's for the same edit; cross-loading was verified in both
+directions. `trimmer_core` is the UI-free static lib shared by app and
+tests; cutter/waveform join it as they're ported.
+
+Next: interactive validation of the spike, then cutter (+tests) ->
+timeline -> waveform -> polish to parity.
