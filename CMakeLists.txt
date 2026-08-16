@@ -50,7 +50,10 @@ target_link_libraries(imgui PUBLIC PkgConfig::glfw3 OpenGL::GL)
 
 # UI-free logic (model, later cutter/waveform); shared by the app and tests.
 add_library(trimmer_core STATIC
+  src/cutter.cpp
   src/model.cpp
+  src/paths.cpp
+  src/subprocess.cpp
 )
 target_include_directories(trimmer_core PUBLIC src)
 target_link_libraries(trimmer_core PUBLIC nlohmann_json::nlohmann_json)
@@ -66,6 +69,7 @@ target_compile_options(trimmer PRIVATE -Wall -Wextra)
 
 enable_testing()
 add_executable(trimmer_tests
+  tests/test_cutter.cpp
   tests/test_model.cpp
 )
 target_link_libraries(trimmer_tests PRIVATE trimmer_core Catch2::Catch2WithMain)

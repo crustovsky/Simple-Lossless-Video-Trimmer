@@ -1,0 +1,39 @@
+// Minimal child-process runner for ffmpeg/ffprobe invocations.
+//
+// POSIX implementation (fork/exec + pipes). The Windows port replaces this
+// with CreateProcess + CREATE_NO_WINDOW (a windowed app pops a console per
+// child otherwise; see the Python app's paths.NO_WINDOW).
+
+#pragma once
+
+#include <atomic>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace subprocess {
+
+struct RunResult {
+    int status;       // exit code; 128+signal when killed by a signal
+    std::string out;  // captured stdout
+    std::string err;  // captured stderr
+};
+
+// Run to completion, capturing stdout and stderr. Throws std::runtime_error
+// only on spawn failure; a nonzero exit is reported via status.
+RunResult run(const std::vector<std::string> &cmd);
+
+// As run(), but calls on_stdout_line for each complete stdout line as it
+// arrives, and terminates the child (SIGTERM) when *cancel becomes true,
+// setting *cancelled. Any of on_stdout_line / cancel / cancelled may be
+// null.
+RunResult run_streaming(
+    const std::vector<std::string> &cmd,
+    const std::function<void(std::string_view)> &on_stdout_line,
+    const std::atomic<bool> *cancel, bool *cancelled);
+
+// For error messages: the command as one shell-style string.
+std::string join(const std::vector<std::string> &cmd);
+
+}  // namespace subprocess
