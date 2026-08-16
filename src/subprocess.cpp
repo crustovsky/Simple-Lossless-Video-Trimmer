@@ -39,13 +39,54 @@ std::string join(const std::vector<std::string> &cmd) {
     return s;
 }
 
+namespace {
+
+// Shared engine: capture stderr, hand raw stdout chunks to on_stdout_data.
+RunResult run_impl(
+    const std::vector<std::string> &cmd,
+    const std::function<void(std::string_view)> &on_stdout_data,
+    const std::atomic<bool> *cancel, bool *cancelled);
+
+}  // namespace
+
 RunResult run(const std::vector<std::string> &cmd) {
-    return run_streaming(cmd, nullptr, nullptr, nullptr);
+    RunResult r = run_impl(
+        cmd, nullptr, nullptr, nullptr);
+    return r;
+}
+
+RunResult run_sink(
+    const std::vector<std::string> &cmd,
+    const std::function<void(std::string_view)> &on_stdout_data) {
+    return run_impl(cmd, on_stdout_data, nullptr, nullptr);
 }
 
 RunResult run_streaming(
     const std::vector<std::string> &cmd,
     const std::function<void(std::string_view)> &on_stdout_line,
+    const std::atomic<bool> *cancel, bool *cancelled) {
+    std::string captured, line_buf;
+    auto on_data = [&](std::string_view chunk) {
+        captured.append(chunk);
+        if (!on_stdout_line)
+            return;
+        line_buf.append(chunk);
+        size_t nl;
+        while ((nl = line_buf.find('\n')) != std::string::npos) {
+            on_stdout_line(std::string_view(line_buf.data(), nl));
+            line_buf.erase(0, nl + 1);
+        }
+    };
+    RunResult r = run_impl(cmd, on_data, cancel, cancelled);
+    r.out = std::move(captured);
+    return r;
+}
+
+namespace {
+
+RunResult run_impl(
+    const std::vector<std::string> &cmd,
+    const std::function<void(std::string_view)> &on_stdout_data,
     const std::atomic<bool> *cancel, bool *cancelled) {
     Pipe out_pipe, err_pipe;
 
@@ -71,7 +112,6 @@ RunResult run_streaming(
     close(err_pipe.w);
 
     RunResult result{0, "", ""};
-    std::string line_buf;
     bool terminated = false;
     struct Stream {
         int fd;
@@ -103,18 +143,15 @@ RunResult run_streaming(
             pollfd &pfd = fds[n++];
             if (!(pfd.revents & (POLLIN | POLLHUP)))
                 continue;
-            char buf[8192];
+            char buf[65536];
             ssize_t got = read(s.fd, buf, sizeof buf);
             if (got > 0) {
-                s.sink->append(buf, static_cast<size_t>(got));
-                if (s.is_stdout && on_stdout_line && !terminated) {
-                    line_buf.append(buf, static_cast<size_t>(got));
-                    size_t nl;
-                    while ((nl = line_buf.find('\n')) != std::string::npos) {
-                        on_stdout_line(
-                            std::string_view(line_buf.data(), nl));
-                        line_buf.erase(0, nl + 1);
-                    }
+                std::string_view chunk(buf, static_cast<size_t>(got));
+                if (s.is_stdout && on_stdout_data) {
+                    if (!terminated)
+                        on_stdout_data(chunk);
+                } else {
+                    s.sink->append(chunk);
                 }
             } else if (got == 0 || (got < 0 && errno != EINTR)) {
                 close(s.fd);
@@ -135,5 +172,7 @@ RunResult run_streaming(
         *cancelled = terminated;
     return result;
 }
+
+}  // namespace
 
 }  // namespace subprocess

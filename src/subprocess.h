@@ -33,6 +33,12 @@ RunResult run_streaming(
     const std::function<void(std::string_view)> &on_stdout_line,
     const std::atomic<bool> *cancel, bool *cancelled);
 
+// As run(), but streams raw stdout chunks to on_stdout_data instead of
+// capturing them (result.out stays empty; stderr is still captured). For
+// large binary output such as decoded PCM.
+RunResult run_sink(const std::vector<std::string> &cmd,
+                   const std::function<void(std::string_view)> &on_stdout_data);
+
 // For error messages: the command as one shell-style string.
 std::string join(const std::vector<std::string> &cmd);
 

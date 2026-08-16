@@ -48,12 +48,13 @@ find_package(OpenGL REQUIRED)
 
 target_link_libraries(imgui PUBLIC PkgConfig::glfw3 OpenGL::GL)
 
-# UI-free logic (model, later cutter/waveform); shared by the app and tests.
+# UI-free logic; shared by the app and tests.
 add_library(trimmer_core STATIC
   src/cutter.cpp
   src/model.cpp
   src/paths.cpp
   src/subprocess.cpp
+  src/waveform.cpp
 )
 target_include_directories(trimmer_core PUBLIC src)
 target_link_libraries(trimmer_core PUBLIC nlohmann_json::nlohmann_json)
@@ -71,6 +72,7 @@ enable_testing()
 add_executable(trimmer_tests
   tests/test_cutter.cpp
   tests/test_model.cpp
+  tests/test_waveform.cpp
 )
 target_link_libraries(trimmer_tests PRIVATE trimmer_core Catch2::Catch2WithMain)
 target_compile_options(trimmer_tests PRIVATE -Wall -Wextra)

@@ -182,13 +182,30 @@ against a generated 30s H.264/AAC clip (video detected, playback advanced
 in real time, clean shutdown). Not yet validated interactively: scrub
 feel, zoom feel, and fractional-scaling crispness on a >1 scale monitor.
 
-**model ported** (`src/model.{h,cpp}`, `tests/test_model.cpp`): all
-segment ops, undo/redo, and the sidecar, with every Python test case
-mirrored in Catch2 (`ctest` or `./build/trimmer_tests`). Sidecar output
-uses `nlohmann::ordered_json` and was verified **byte-identical** to the
-Python app's for the same edit; cross-loading was verified in both
-directions. `trimmer_core` is the UI-free static lib shared by app and
-tests; cutter/waveform join it as they're ported.
+**All UI-free logic is ported and under test** (`trimmer_core` static lib;
+`ctest` or `./build/trimmer_tests`, every Python test case mirrored in
+Catch2):
 
-Next: interactive validation of the spike, then cutter (+tests) ->
-timeline -> waveform -> polish to parity.
+- `model.{h,cpp}`: segment ops, undo/redo, sidecar. Verified cross-loading
+  with the Python app in both directions, and byte-identical serialization
+  (`nlohmann::ordered_json` keeps the Python key order).
+- `paths.{h,cpp}`: binary resolver (env override -> next-to-exe -> PATH).
+- `subprocess.{h,cpp}`: POSIX fork/exec runner; streamed stdout lines
+  (ffmpeg `-progress`), SIGTERM-on-cancel, and a raw-chunk sink mode for
+  binary output (PCM). The Windows port swaps in CreateProcess +
+  CREATE_NO_WINDOW here.
+- `cutter.{h,cpp}`: probe, keyframe scan, plan_segment, open-GOP scan,
+  TS-splice export with all six findings preserved. Verified end to end
+  against a generated 900-frame H.264/AAC clip: merged + separate exports
+  of [100,250)+[400,700) gave exactly 450/150/300 frames, clean decodes.
+  (The e2e run caught a dangling pointer into a json temporary in probe();
+  fixed.)
+- `waveform.{h,cpp}`: peak extraction + `.peaks` cache. Cross-loading with
+  the Python app verified in both directions.
+
+**Remaining work is all UI**, in rough order: grow the spike's timeline
+into the real one (segments, gaps, keyframe ticks, waveform, selection,
+edge-drag), wire the model + keyboard set into `main.cpp`, per-segment
+toolbar + export with progress modal, async load, then packaging/CI.
+Michal still needs to validate the spike interactively (scrub/zoom feel,
+fractional-scaling crispness) before the UI build-out.
