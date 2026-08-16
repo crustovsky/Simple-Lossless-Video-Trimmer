@@ -169,5 +169,18 @@ fallback. If it feels good, port order: model (+tests) -> cutter (+tests)
 
 ## Status
 
-Scaffold only: build skeleton verified to configure and build a stub
-`main.cpp`. The spike has not started. Nothing else exists yet.
+**Spike implemented and smoke-tested** (2026-08-16). `src/main.cpp` is the
+whole spike: GLFW window + ImGui 1.92 (FontScaleDpi for fractional
+scaling), mpv render API into an FBO shown via `ImGui::Image` (redrawn
+only on mpv's update callback or FBO resize), letterboxed video area, and
+a timeline strip with adaptive ruler ticks, scroll-zoom centred on the
+cursor, click/drag-to-seek (hr-seek exact), and a playhead. Space
+play/pause, arrows frame-step. GL loading via libepoxy.
+
+`--smoke` runs ~180 frames unpaused and prints what mpv reported; verified
+against a generated 30s H.264/AAC clip (video detected, playback advanced
+in real time, clean shutdown). Not yet validated interactively: scrub
+feel, zoom feel, and fractional-scaling crispness on a >1 scale monitor.
+
+Next: interactive validation, then the port order from "Spike": model
+(+tests) -> cutter (+tests) -> timeline -> waveform -> polish to parity.

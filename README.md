@@ -7,10 +7,11 @@ timeline, export losslessly where possible.
 Working name; if the rewrite reaches parity it takes over the original name
 and the Python repo gets archived with a pointer.
 
-Status: scaffold only. The spike (mpv render API into an ImGui window plus a
-scrubbable timeline) has not started yet. See CLAUDE.md for the full plan,
-the port map, and the export-pipeline findings carried over from the Python
-implementation.
+Status: spike stage. mpv renders into the ImGui layout; a scrubbable,
+zoomable timeline strip with playhead sits below; Space and arrow keys
+work. Run it as `trimmer VIDEO` (`--smoke` for a headless-ish self-check).
+See CLAUDE.md for the full plan, the port map, and the export-pipeline
+findings carried over from the Python implementation.
 
 ## Build
 

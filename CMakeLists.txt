@@ -33,6 +33,7 @@ target_include_directories(imgui PUBLIC
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(glfw3 REQUIRED IMPORTED_TARGET glfw3)
 pkg_check_modules(mpv REQUIRED IMPORTED_TARGET mpv)
+pkg_check_modules(epoxy REQUIRED IMPORTED_TARGET epoxy)
 find_package(OpenGL REQUIRED)
 
 target_link_libraries(imgui PUBLIC PkgConfig::glfw3 OpenGL::GL)
@@ -40,5 +41,6 @@ target_link_libraries(imgui PUBLIC PkgConfig::glfw3 OpenGL::GL)
 add_executable(trimmer
   src/main.cpp
 )
-target_link_libraries(trimmer PRIVATE imgui PkgConfig::mpv)
+target_link_libraries(trimmer PRIVATE imgui PkgConfig::mpv PkgConfig::epoxy)
+target_compile_definitions(trimmer PRIVATE GLFW_INCLUDE_NONE)
 target_compile_options(trimmer PRIVATE -Wall -Wextra)
