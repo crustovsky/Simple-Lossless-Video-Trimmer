@@ -84,6 +84,8 @@ struct TimelineView {
     double start = 0.0, end = 0.0;  // visible window, seconds
     double drag_t = -1.0;      // scrub target while the mouse is down
     double last_seek = -1.0;   // last keyframe-seek target sent to mpv
+    bool dragging = false;     // moved past the click threshold
+    double pending_t = -1.0;   // exact-seek target mpv hasn't landed on yet
 };
 
 void mpv_seek(mpv_handle *mpv, double t, const char *flags) {
@@ -142,19 +144,34 @@ void draw_timeline(mpv_handle *mpv, TimelineView &v, double duration,
     }
     // Scrub like an NLE: fast keyframe seeks while dragging (exact seeks
     // decode from the previous keyframe and can't keep up), then one exact
-    // seek on release to land on the precise frame.
+    // seek on release to land on the precise frame. A plain click skips
+    // the keyframe seek entirely; otherwise the video first snaps to the
+    // nearest keyframe and then moves again to the exact target.
+    if (ImGui::IsItemActivated()) {
+        // Show the clicked frame on press, not on release.
+        double t = std::clamp(to_t(io.MousePos.x), 0.0, duration);
+        mpv_seek(mpv, t, "absolute+exact");
+        v.pending_t = t;
+    }
     if (active) {
         double t = std::clamp(to_t(io.MousePos.x), 0.0, duration);
         v.drag_t = t;
-        if (v.last_seek < 0 ||
-            std::abs(t - v.last_seek) / span * w >= 1.0) {  // moved >= 1px
+        if (!v.dragging && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.0f))
+            v.dragging = true;
+        if (v.dragging &&
+            (v.last_seek < 0 ||
+             std::abs(t - v.last_seek) / span * w >= 1.0)) {  // moved >= 1px
             mpv_seek(mpv, t, "absolute+keyframes");
             v.last_seek = t;
         }
     } else if (v.drag_t >= 0) {
-        mpv_seek(mpv, v.drag_t, "absolute+exact");
+        if (v.dragging) {
+            mpv_seek(mpv, v.drag_t, "absolute+exact");
+            v.pending_t = v.drag_t;
+        }
         v.drag_t = -1.0;
         v.last_seek = -1.0;
+        v.dragging = false;
     }
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -182,8 +199,19 @@ void draw_timeline(mpv_handle *mpv, TimelineView &v, double duration,
     }
 
     // While scrubbing, draw the playhead at the drag target so the UI
-    // tracks the mouse even when the video lags a frame behind.
-    double head = v.drag_t >= 0 ? v.drag_t : time_pos;
+    // tracks the mouse even when the video lags a frame behind; after
+    // release, hold it on the exact-seek target until mpv lands there, so
+    // the playhead never flashes through intermediate positions.
+    double head = time_pos;
+    if (v.drag_t >= 0) {
+        head = v.drag_t;
+    } else if (v.pending_t >= 0) {
+        head = v.pending_t;
+        int seeking = 0;
+        mpv_get_property(mpv, "seeking", MPV_FORMAT_FLAG, &seeking);
+        if (!seeking && std::abs(time_pos - v.pending_t) < 0.5)
+            v.pending_t = -1.0;
+    }
     if (head >= v.start && head <= v.end) {
         float x = to_x(head);
         ImU32 col = IM_COL32(230, 60, 60, 255);
