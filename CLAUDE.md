@@ -1,0 +1,173 @@
+# CLAUDE.md
+
+## What this is
+
+A C++ / Dear ImGui rewrite of Simple-Lossless-Video-Trimmer (the Python /
+PySide6 app in the sibling repo `../Simple-Lossless-Video-Trimmer`). One
+job: load a long recording, cut it on a single-track timeline, export the
+result losslessly where possible.
+
+This is **not** a video editor. No multi-track, no transitions, no
+compositing, no effects, no titles. If a feature request drifts toward
+"a small Kdenlive", it's out of scope. Do one thing well.
+
+**Why the rewrite:** packaging. The Python app works (v0.1.0 released as a
+Linux AppImage) but ships a ~350 MB onedir / ~130 MB AppImage, dominated by
+the CPython+PySide6 tax and PyInstaller quirks. Target here: a single
+~5-10 MB binary, dynamically linked against system ffmpeg/libmpv on Linux
+(AUR package at near-zero size; static AppImage as fallback), static
+ffmpeg/libmpv on Windows (~100 MB floor is unavoidable there).
+
+**The Python repo is the executable spec.** It stays frozen-ish as the
+reference implementation; diff behavior against it. When this rewrite
+reaches parity it takes over the name and the Python repo gets archived.
+
+## Compatibility contract (do not break)
+
+- **Sidecar format is byte-compatible** with the Python app: plain JSON next
+  to the source (`recording.mp4` -> `recording.mp4.json`), `version: 1`,
+  `source` relative, `in`/`out` in frame numbers. A project file written by
+  either tool must open in the other.
+- **`.peaks` waveform cache format carried over**: binary min/max int8 mono
+  envelope at 50 buckets/s, keyed to source size+mtime, fails soft
+  (stale/corrupt caches regenerate silently).
+
+## Core workflow (unchanged from the Python app)
+
+1. Load a recording; the timeline starts as one continuous segment.
+2. Razor cuts at the playhead **only split**; nothing is discarded by a cut.
+3. Trim a segment by shifting its in/out points, **frame-accurate**, never
+   keyframe-snapped. Trimmed-off frames become a gap (the discarded region).
+4. Keep/discard is **derived, never toggled manually**.
+5. Export: **separate files** (one per segment) or **merged** (concatenated).
+
+Keyboard-led, standard NLE conventions: Space play/pause, J/K/L shuttle,
+arrows frame-step, Shift+arrows 1s, I/O set in/out on the selected segment
+(rejected, not clamped, outside valid range), S razor at playhead, Home/End,
++/- and scroll zoom, \ zoom to fit, Del/Shift+Del delete/cancel segment,
+Ctrl+Z/Ctrl+Shift+Z undo/redo, G skip-gaps preview, Ctrl+O/S/E open/save/
+export. Segment edges draggable (6px hit zone, clamp on drag, coalesced
+undo step, playhead parks on the trimmed boundary).
+
+## Stack
+
+- **C++20**, CMake + Ninja.
+- **Dear ImGui** (docking not needed; single fixed layout), fetched via
+  CMake FetchContent, pinned to a release tag.
+- **GLFW** + OpenGL 3.3 core for the window/context.
+- **libmpv render API** (`mpv/render_gl.h`): mpv renders into an FBO, shown
+  as an image in the layout. Same integration the Python app proved in
+  `player.py` (vo=libmpv, render context, update callback marshalled to the
+  main loop; free the render context before destroying the mpv handle).
+- **ffmpeg/ffprobe via subprocess** (fork/exec + pipes; CreateProcess with
+  CREATE_NO_WINDOW on Windows). No ffmpeg linking, no wrapper libraries.
+- **nativefiledialog-extended** for open/save dialogs (portal-backed on
+  Linux).
+- JSON: a single-header library (nlohmann/json via FetchContent) is
+  acceptable; the sidecar is trivial but hand-rolled JSON is not worth it.
+- Tests: **Catch2** (FetchContent). Port `tests/test_model.py` and
+  `tests/test_cutter.py`; they guard the frame-exactness the export depends
+  on. UI and ffmpeg invocation stay manually tested.
+
+No other dependencies without a clear case.
+
+## Architecture / port map
+
+Keep it flat, mirroring the Python modules:
+
+- `src/main.cpp`: window, GL context, main loop, layout, shortcuts
+  (from `main.py`).
+- `src/model.{h,cpp}`: edit state, segment ops (split/merge/delete,
+  set_in/set_out with reject semantics), undo/redo checkpoints, sidecar
+  load/save (from `model.py`; port first, with its tests).
+- `src/cutter.{h,cpp}`: probe, keyframe scan, GOP scan, segment planning,
+  ffmpeg invocation, TS concat (from `cutter.py`; port against its tests,
+  preserving every finding below).
+- `src/player.{h,cpp}`: mpv handle + render context wrapper (from
+  `player.py`).
+- `src/timeline.{h,cpp}`: ImDrawList timeline: segments, gap shading,
+  keyframe ticks, ruler, waveform, playhead, zoom/scrub/drag/select (from
+  `timeline.py`; immediate mode removes the repaint-cache machinery).
+- `src/waveform.{h,cpp}`: peak extraction thread + `.peaks` cache (from
+  `waveform.py`).
+- `src/paths.{h,cpp}`: single binary resolver: `TRIMMER_FFMPEG` /
+  `TRIMMER_FFPROBE` env override -> next to the executable -> PATH (from
+  `paths.py`; no PyInstaller/_MEIPASS or ensure_libmpv equivalents needed).
+
+Loading is asynchronous (probe + keyframe scan + GOP scan on a worker
+thread behind a cancellable modal): the keyframe scan reads every packet
+and would freeze the UI for seconds on hour-long recordings. Export likewise
+runs on a worker thread with a cancellable progress modal; parse
+`-progress pipe:1` and kill the ffmpeg child on cancel (one open-GOP
+whole-segment re-encode can be minutes long).
+
+## Export pipeline findings (hard-won in the Python app; preserve all)
+
+Per kept segment: re-encode head (in-point -> first interior keyframe),
+stream-copy body (keyframe -> keyframe), re-encode tail (last interior
+keyframe -> out-point); whole-segment re-encode when no keyframe lies
+inside.
+
+1. **Frame-exact cuts need `-frames:v N`, not durations.** `-t`/`-to`
+   overshoot under B-frame reordering. Every part is bounded by an exact
+   frame count, with an input `-ss` seek.
+2. **Join via MPEG-TS intermediates + the `concat:` protocol**, not the
+   concat demuxer (which produced duplicate/non-monotonic DTS at
+   copy<->re-encode joins). ffmpeg auto-inserts `h264_mp4toannexb` /
+   `aac_adtstoasc`.
+3. **Preserve colour + pixel format on re-encode**: pass `-pix_fmt` and
+   `-color_primaries/-trc/-colorspace/-range` from probe, or 10-bit HDR
+   heads/tails drop to 8-bit SDR and clash with the copied body.
+4. **Rotation**: `-noautorotate` on re-encode (keep encoded geometry),
+   re-apply via `-display_rotation` (input option) on the final mux;
+   MPEG-TS strips the rotate tag and ffmpeg 8 ignores it anyway.
+5. **Open-GOP HEVC can't be copy-spliced** (CRA keyframes with RASL leaders
+   dangle after a splice). Detect by sampling ~12s of NAL headers once at
+   load; open-GOP sources re-encode each kept segment whole (each then
+   starts on a clean IDR and concats fine).
+6. **CFR is assumed everywhere** (frame <-> time is `frame / fps`). Probe
+   flags VFR (avg vs nominal rate differing >0.5%) and the UI warns on
+   load suggesting a CFR remux. Timestamp-based positions are deliberately
+   not attempted.
+
+Re-encode params: source codec family (libx264/libx265/...), matched
+pix_fmt + colour tags, CRF 18 VBV-capped at 1.5x source video bitrate when
+ffprobe reports one. Codec scope is TS-carriable only: video
+h264/hevc/mpeg1-2, audio aac/ac3/eac3/mp3/mp2; anything else fails loudly.
+
+**Verifying exports:** check with `ffmpeg -v error -i FILE -f null -` and/or
+`mpv --vo=gpu-next FILE`; the `dmabuf-wayland` VO refuses valid 10-bit HDR
+output (playback-env quirk, not a bad export).
+
+## Spike (do this first, before any porting)
+
+Goal: de-risk the one uncertain integration. One window that:
+1. Opens a file (hardcoded path is fine at first).
+2. mpv renders it into an FBO shown in the ImGui layout; Space toggles
+   pause; arrows frame-step (`frame-step`/`frame-back-step`).
+3. A timeline strip below: full-width bar, playhead from mpv's
+   `time-pos` property, click-to-seek, scroll-to-zoom centred on cursor.
+4. Runs as a native Wayland client with correct fractional scaling on
+   Hyprland (scale the font atlas + style on content-scale change).
+
+If the spike fights the mpv embedding or HiDPI for more than ~2 days,
+stop and reassess; the Python app plus a bundle-pruning pass is the
+fallback. If it feels good, port order: model (+tests) -> cutter (+tests)
+-> timeline -> waveform -> polish to parity.
+
+## Conventions
+
+- Simplicity and readability over cleverness. Keep it flat; no premature
+  abstraction, no speculative config.
+- Functions short and named for what they do. Fail loudly with clear
+  messages (especially ffmpeg errors and missing keyframes).
+- ImGui idiom: state lives in plain structs, drawn every frame; resist
+  caching until a profiler says otherwise (the Python app's paint caches
+  existed for Qt's repaint model, which does not apply here).
+- GPL-3.0-or-later (matches the original; bundling GPL ffmpeg/libmpv
+  builds is a non-issue).
+
+## Status
+
+Scaffold only: build skeleton verified to configure and build a stub
+`main.cpp`. The spike has not started. Nothing else exists yet.
