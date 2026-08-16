@@ -174,8 +174,14 @@ whole spike: GLFW window + ImGui 1.92 (FontScaleDpi for fractional
 scaling), mpv render API into an FBO shown via `ImGui::Image` (redrawn
 only on mpv's update callback or FBO resize), letterboxed video area, and
 a timeline strip with adaptive ruler ticks, scroll-zoom centred on the
-cursor, click/drag-to-seek (hr-seek exact), and a playhead. Space
-play/pause, arrows frame-step. GL loading via libepoxy.
+cursor, click/drag-to-seek, and a playhead. Space play/pause, arrows
+frame-step. GL loading via libepoxy. Two findings from the first
+interactive test: `vo=libmpv` must be set explicitly (otherwise mpv picks
+its own VO and opens its own window next to ours), and scrubbing must use
+keyframe seeks while dragging with one exact seek on release; a global
+`hr-seek=yes` makes every scrub seek decode from the previous keyframe
+and can't be realtime. The playhead draws at the drag target during a
+scrub so the UI tracks the mouse even when the video lags.
 
 `--smoke` runs ~180 frames unpaused and prints what mpv reported; verified
 against a generated 30s H.264/AAC clip (video detected, playback advanced

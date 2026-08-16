@@ -82,7 +82,16 @@ struct VideoFbo {
 
 struct TimelineView {
     double start = 0.0, end = 0.0;  // visible window, seconds
+    double drag_t = -1.0;      // scrub target while the mouse is down
+    double last_seek = -1.0;   // last keyframe-seek target sent to mpv
 };
+
+void mpv_seek(mpv_handle *mpv, double t, const char *flags) {
+    char ts[32];
+    std::snprintf(ts, sizeof ts, "%.6f", t);
+    const char *cmd[] = {"seek", ts, flags, nullptr};
+    mpv_command_async(mpv, 0, cmd);
+}
 
 void fmt_time(double t, char *buf, size_t n) {
     if (t < 0)
@@ -131,9 +140,21 @@ void draw_timeline(mpv_handle *mpv, TimelineView &v, double duration,
         v.end = v.start + ns;
         span = ns;
     }
+    // Scrub like an NLE: fast keyframe seeks while dragging (exact seeks
+    // decode from the previous keyframe and can't keep up), then one exact
+    // seek on release to land on the precise frame.
     if (active) {
         double t = std::clamp(to_t(io.MousePos.x), 0.0, duration);
-        mpv_set_property_async(mpv, 0, "time-pos", MPV_FORMAT_DOUBLE, &t);
+        v.drag_t = t;
+        if (v.last_seek < 0 ||
+            std::abs(t - v.last_seek) / span * w >= 1.0) {  // moved >= 1px
+            mpv_seek(mpv, t, "absolute+keyframes");
+            v.last_seek = t;
+        }
+    } else if (v.drag_t >= 0) {
+        mpv_seek(mpv, v.drag_t, "absolute+exact");
+        v.drag_t = -1.0;
+        v.last_seek = -1.0;
     }
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -160,8 +181,11 @@ void draw_timeline(mpv_handle *mpv, TimelineView &v, double duration,
         dl->AddText(ImVec2(x + 3, p.y + 2), tick_col, label);
     }
 
-    if (time_pos >= v.start && time_pos <= v.end) {
-        float x = to_x(time_pos);
+    // While scrubbing, draw the playhead at the drag target so the UI
+    // tracks the mouse even when the video lags a frame behind.
+    double head = v.drag_t >= 0 ? v.drag_t : time_pos;
+    if (head >= v.start && head <= v.end) {
+        float x = to_x(head);
         ImU32 col = IM_COL32(230, 60, 60, 255);
         dl->AddLine(ImVec2(x, p.y), ImVec2(x, p1.y), col, 2.0f);
         dl->AddTriangleFilled(ImVec2(x - 5, p.y), ImVec2(x + 5, p.y),
@@ -220,7 +244,9 @@ int main(int argc, char **argv) {
     mpv_handle *mpv = mpv_create();
     if (!mpv)
         die("mpv_create failed");
-    check_mpv(mpv_set_option_string(mpv, "hr-seek", "yes"), "hr-seek");
+    // Without this mpv picks its own VO and opens its own window instead
+    // of rendering through our render context.
+    check_mpv(mpv_set_option_string(mpv, "vo", "libmpv"), "vo");
     check_mpv(mpv_set_option_string(mpv, "keep-open", "yes"), "keep-open");
     if (!smoke)
         check_mpv(mpv_set_option_string(mpv, "pause", "yes"), "pause");
