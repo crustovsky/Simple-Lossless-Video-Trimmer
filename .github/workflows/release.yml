@@ -9,24 +9,44 @@ permissions:
   contents: write
 
 jobs:
-  linux:
-    # 24.04 sets the tarball's floors: glibc 2.39, and sonames present on
-    # current distros (libmpv.so.2, libglfw.so.3, libepoxy.so.0). Its GLFW
-    # is 3.3, so the guarded 3.4 app-id hints compile out of the tarball
-    # binary; AUR builds against Arch's GLFW 3.4 keep them.
+  linux-static:
+    # A plain self-contained tarball: trimmer with glfw/epoxy/libmpv (and
+    # its ffmpeg/libass/libplacebo closure) linked statically, plus BtbN
+    # static ffmpeg/ffprobe executables next to it. Remaining runtime deps
+    # are desktop-base shared libs (glibc 2.39 floor from ubuntu-24.04,
+    # GL loaded at runtime, fontconfig/freetype/harfbuzz/fribidi, alsa,
+    # pulse, dbus, zlib).
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends
-          cmake ninja-build pkg-config libglfw3-dev libmpv-dev libepoxy-dev libdbus-1-dev
-      - run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build
-      - run: ctest --test-dir build --output-on-failure
+          build-essential meson ninja-build nasm pkg-config cmake curl
+          ca-certificates python3-jinja2
+          libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          libwayland-dev wayland-protocols libxkbcommon-dev
+          libfreetype-dev libfribidi-dev libharfbuzz-dev libfontconfig-dev
+          libasound2-dev libpulse-dev zlib1g-dev libdbus-1-dev libgl-dev
+      - uses: actions/cache@v4
+        with:
+          path: build/static-deps
+          key: static-deps-${{ hashFiles('packaging/build-static-deps.sh') }}
+      - run: ./packaging/build-static-deps.sh
+      - name: Build
+        run: |
+          PKG_CONFIG_PATH="$PWD/build/static-deps/lib/pkgconfig" \
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRIMMER_STATIC_DEPS=ON
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+      - name: Fetch static ffmpeg
+        run: |
+          curl -fsSL -o ffmpeg.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-linux64-gpl.tar.xz
+          tar -xf ffmpeg.tar.xz --strip-components=2 --wildcards "*/bin/ffmpeg" "*/bin/ffprobe"
       - name: Package tarball
         run: |
           NAME="trimmer-${GITHUB_REF_NAME#v}-linux-x86_64"
           [ "$GITHUB_REF_TYPE" = tag ] || NAME="trimmer-$(git rev-parse --short HEAD)-linux-x86_64"
-          DESTDIR="$PWD/stage/$NAME" cmake --install build --prefix /
+          mkdir -p "stage/$NAME"
+          install -m755 build/trimmer ffmpeg ffprobe "stage/$NAME/"
           install -m644 README.md LICENSE "stage/$NAME/"
           tar -C stage -czf "$NAME.tar.gz" "$NAME"
           echo "TARBALL=$NAME.tar.gz" >> "$GITHUB_ENV"

@@ -39,9 +39,14 @@ frame-exactness guards ported from the Python suite).
 cmake --install build          # binary, .desktop, hicolor icons
 ```
 
-`packaging/PKGBUILD` builds an Arch package; releases carry a
-`linux-x86_64` tarball built on ubuntu-24.04 (glibc ≥ 2.39, needs
-system glfw/libmpv/libepoxy and ffmpeg on `PATH`).
+`packaging/PKGBUILD` builds an Arch package (dynamic, tiny). Releases
+carry a self-contained `linux-x86_64` tarball: `trimmer` with
+glfw/epoxy/libmpv (and its ffmpeg/libass/libplacebo closure) linked
+statically, plus static `ffmpeg`/`ffprobe` executables next to it,
+found via the next-to-exe lookup. Remaining runtime deps are
+desktop-base libs only (glibc ≥ 2.39, GL, fontconfig/freetype,
+alsa/pulse, dbus). Built by `packaging/build-static-deps.sh` +
+`-DTRIMMER_STATIC_DEPS=ON`.
 
 ## License
 

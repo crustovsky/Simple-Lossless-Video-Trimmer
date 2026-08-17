@@ -54,13 +54,32 @@ target_include_directories(imgui PUBLIC
   ${imgui_SOURCE_DIR}/backends
 )
 
+# Self-contained release binary: link glfw/epoxy/mpv statically from a
+# prefix built by packaging/build-static-deps.sh (put its lib/pkgconfig
+# first on PKG_CONFIG_PATH). Default OFF: dev and distro builds link the
+# system shared libs.
+option(TRIMMER_STATIC_DEPS "Link glfw, epoxy and mpv statically" OFF)
+
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(glfw3 REQUIRED IMPORTED_TARGET glfw3)
 pkg_check_modules(mpv REQUIRED IMPORTED_TARGET mpv)
 pkg_check_modules(epoxy REQUIRED IMPORTED_TARGET epoxy)
 find_package(OpenGL REQUIRED)
 
-target_link_libraries(imgui PUBLIC PkgConfig::glfw3 OpenGL::GL)
+if(TRIMMER_STATIC_DEPS)
+  # _STATIC_LDFLAGS carries the full pkg-config --static link line
+  # (Libs.private closure: ffmpeg libs, libass, libplacebo, ...).
+  set(GLFW_DEP ${glfw3_STATIC_LDFLAGS})
+  set(MPV_DEP ${mpv_STATIC_LDFLAGS})
+  set(EPOXY_DEP ${epoxy_STATIC_LDFLAGS})
+  target_include_directories(imgui PUBLIC ${glfw3_STATIC_INCLUDE_DIRS})
+else()
+  set(GLFW_DEP PkgConfig::glfw3)
+  set(MPV_DEP PkgConfig::mpv)
+  set(EPOXY_DEP PkgConfig::epoxy)
+endif()
+
+target_link_libraries(imgui PUBLIC ${GLFW_DEP} OpenGL::GL)
 
 # UI-free logic; shared by the app and tests.
 add_library(trimmer_core STATIC
@@ -78,8 +97,12 @@ add_executable(trimmer
   src/main.cpp
   src/timeline.cpp
 )
-target_link_libraries(trimmer PRIVATE trimmer_core imgui nfd PkgConfig::mpv
-                      PkgConfig::epoxy)
+target_link_libraries(trimmer PRIVATE trimmer_core imgui nfd ${MPV_DEP}
+                      ${EPOXY_DEP})
+if(TRIMMER_STATIC_DEPS)
+  target_include_directories(trimmer PRIVATE ${mpv_STATIC_INCLUDE_DIRS}
+                             ${epoxy_STATIC_INCLUDE_DIRS})
+endif()
 target_compile_definitions(trimmer PRIVATE GLFW_INCLUDE_NONE)
 target_compile_options(trimmer PRIVATE -Wall -Wextra)
 
