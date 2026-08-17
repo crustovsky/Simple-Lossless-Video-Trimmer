@@ -1,0 +1,41 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:  # build artifacts without tagging (test builds)
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    # 24.04 sets the tarball's floors: glibc 2.39, and sonames present on
+    # current distros (libmpv.so.2, libglfw.so.3, libepoxy.so.0). Its GLFW
+    # is 3.3, so the guarded 3.4 app-id hints compile out of the tarball
+    # binary; AUR builds against Arch's GLFW 3.4 keep them.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          cmake ninja-build pkg-config libglfw3-dev libmpv-dev libepoxy-dev libdbus-1-dev
+      - run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+      - name: Package tarball
+        run: |
+          NAME="trimmer-${GITHUB_REF_NAME#v}-linux-x86_64"
+          [ "$GITHUB_REF_TYPE" = tag ] || NAME="trimmer-$(git rev-parse --short HEAD)-linux-x86_64"
+          DESTDIR="$PWD/stage/$NAME" cmake --install build --prefix /
+          install -m644 README.md LICENSE "stage/$NAME/"
+          tar -C stage -czf "$NAME.tar.gz" "$NAME"
+          echo "TARBALL=$NAME.tar.gz" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-tarball
+          path: ${{ env.TARBALL }}
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.TARBALL }}
+          generate_release_notes: true
