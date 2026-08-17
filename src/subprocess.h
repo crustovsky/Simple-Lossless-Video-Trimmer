@@ -1,8 +1,9 @@
 // Minimal child-process runner for ffmpeg/ffprobe invocations.
 //
-// POSIX implementation (fork/exec + pipes). The Windows port replaces this
-// with CreateProcess + CREATE_NO_WINDOW (a windowed app pops a console per
-// child otherwise; see the Python app's paths.NO_WINDOW).
+// Two engines behind one interface: fork/exec + pipes on POSIX
+// (subprocess_posix.cpp), CreateProcess + CREATE_NO_WINDOW on Windows
+// (subprocess_win.cpp; a windowed app pops a console per child otherwise,
+// see the Python app's paths.NO_WINDOW).
 
 #pragma once
 
@@ -44,5 +45,18 @@ RunResult run_sink(const std::vector<std::string> &cmd,
 
 // For error messages: the command as one shell-style string.
 std::string join(const std::vector<std::string> &cmd);
+
+namespace detail {
+
+// The per-platform engine behind the run* wrappers (subprocess_posix.cpp /
+// subprocess_win.cpp): capture stderr, stream raw stdout chunks to
+// on_stdout_data (or capture them into the result when null), terminate
+// the child when *cancel becomes true.
+RunResult run_impl(
+    const std::vector<std::string> &cmd,
+    const std::function<void(std::string_view)> &on_stdout_data,
+    const std::atomic<bool> *cancel, bool *cancelled);
+
+}  // namespace detail
 
 }  // namespace subprocess

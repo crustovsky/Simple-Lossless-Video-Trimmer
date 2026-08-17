@@ -59,11 +59,17 @@ find_package(OpenGL REQUIRED)
 target_link_libraries(imgui PUBLIC PkgConfig::glfw3 OpenGL::GL)
 
 # UI-free logic; shared by the app and tests.
+if(WIN32)
+  set(SUBPROCESS_ENGINE src/subprocess_win.cpp)
+else()
+  set(SUBPROCESS_ENGINE src/subprocess_posix.cpp)
+endif()
 add_library(trimmer_core STATIC
   src/cutter.cpp
   src/model.cpp
   src/paths.cpp
   src/subprocess.cpp
+  ${SUBPROCESS_ENGINE}
   src/waveform.cpp
 )
 target_include_directories(trimmer_core PUBLIC src)

@@ -5,7 +5,11 @@
 #include <fstream>
 #include <stdexcept>
 
+#ifdef _WIN32
+#include "winstr.h"
+#else
 #include <sys/stat.h>
+#endif
 
 #include "paths.h"
 #include "subprocess.h"
@@ -38,14 +42,28 @@ struct SourceStat {
 };
 
 std::optional<SourceStat> stat_source(const std::string &source) {
+#ifdef _WIN32
+    // FILETIME is 100 ns ticks since 1601-01-01; shift to the Unix epoch
+    // and scale to ns, matching Python's st_mtime_ns on Windows.
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(win::widen(source).c_str(),
+                              GetFileExInfoStandard, &fad))
+        return std::nullopt;
+    uint64_t size = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) |
+                    fad.nFileSizeLow;
+    uint64_t ticks =
+        (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
+        fad.ftLastWriteTime.dwLowDateTime;
+    return SourceStat{size, (ticks - 116444736000000000ull) * 100};
+#else
     struct stat st{};
     if (stat(source.c_str(), &st) != 0)
         return std::nullopt;
     // st_mtim gives nanoseconds on Linux, matching Python's st_mtime_ns.
-    // (The Windows port needs an equivalent-precision stat.)
     return SourceStat{static_cast<uint64_t>(st.st_size),
                       static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ull +
                           static_cast<uint64_t>(st.st_mtim.tv_nsec)};
+#endif
 }
 
 }  // namespace

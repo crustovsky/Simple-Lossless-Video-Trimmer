@@ -8,7 +8,11 @@
 #include <set>
 #include <sstream>
 
+#ifdef _WIN32
+#include <random>
+#else
 #include <stdlib.h>  // mkdtemp
+#endif
 
 #include <nlohmann/json.hpp>
 
@@ -231,11 +235,27 @@ void check_cancel(const std::atomic<bool> *cancel) {
 struct TempDir {
     fs::path path;
     TempDir() {
+#ifdef _WIN32
+        // No mkdtemp on Windows; retry random names until one is fresh.
+        std::random_device rd;
+        for (int i = 0; i < 16; i++) {
+            char name[32];
+            std::snprintf(name, sizeof name, "trimmer-export-%08x", rd());
+            fs::path p = fs::temp_directory_path() / name;
+            std::error_code ec;
+            if (fs::create_directory(p, ec) && !ec) {
+                path = p;
+                return;
+            }
+        }
+        throw std::runtime_error("Could not create temp directory");
+#else
         std::string tmpl =
             (fs::temp_directory_path() / "trimmer-export-XXXXXX").string();
         if (!mkdtemp(tmpl.data()))
             throw std::runtime_error("Could not create temp directory");
         path = tmpl;
+#endif
     }
     ~TempDir() {
         std::error_code ec;
