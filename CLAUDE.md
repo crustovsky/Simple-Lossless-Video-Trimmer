@@ -209,9 +209,30 @@ Catch2):
 - `waveform.{h,cpp}`: peak extraction + `.peaks` cache. Cross-loading with
   the Python app verified in both directions.
 
-**Remaining work is all UI**, in rough order: grow the spike's timeline
-into the real one (segments, gaps, keyframe ticks, waveform, selection,
-edge-drag), wire the model + keyboard set into `main.cpp`, per-segment
-toolbar + export with progress modal, async load, then packaging/CI.
-Michal still needs to validate the spike interactively (scrub/zoom feel,
-fractional-scaling crispness) before the UI build-out.
+**The real timeline is in** (`src/timeline.{h,cpp}`): a timecode ruler
+strip that scrubs (exact seek on press, keyframe seeks while dragging,
+exact re-land on release) above a clip bar with kept segments over gap
+background, click-to-select, edge-drag trimming (6px hit zone with
+own-side preference at shared boundaries, 3px drag threshold before any
+trim, lazy undo checkpoint on first change, park seeks gated on mpv
+being idle with a guaranteed final seek on release), keyframe ticks, a
+waveform envelope (min/max cached per pixel column against the view),
+and a playhead that holds the seek target until mpv lands (wall-clock
+idle backstop so a superseded seek can't pin it). One deliberate
+divergence from the Python timeline: clicking a segment selects without
+moving the playhead (the ruler strip scrubs), per the Premiere
+convention. Peak extraction runs on a background thread and is
+cancellable (quitting kills the ffmpeg child via a flag plumbed through
+`run_sink`).
+
+**The keyboard set + model wiring is in** (`main.cpp`): Space, J/K/L
+shuttle (ramp 1x->2x->4x->8x, K/Space reset to normal forward),
+arrows/Shift+arrows, Home/End, I/O (reject with a status message),
+S razor at the playhead's segment, Del/Shift+Del, Ctrl+Z/Shift+Z/Y,
+Ctrl+S save, G skip-gaps (reactive per-frame check against the live
+model, gated on mpv not already seeking), +/-/\ zoom. A one-line
+status strip above the timeline surfaces rejects and saves.
+
+**Remaining**, in rough order: per-segment toolbar + open/save/export
+chrome (nativefiledialog-extended), export with progress modal on a
+worker thread, async load, then packaging/CI.

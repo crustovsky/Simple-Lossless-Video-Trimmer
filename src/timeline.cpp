@@ -50,7 +50,7 @@ void Timeline::zoom_fit(double duration) {
 
 void Timeline::zoom_at(double t, double factor, double duration) {
     double span = end_ - start_;
-    double min_span = std::min(duration, 0.25);
+    double min_span = std::min(duration, 0.1);
     double ns = std::clamp(span * factor, min_span, duration);
     start_ = std::clamp(t - (t - start_) * (ns / span), 0.0, duration - ns);
     end_ = start_ + ns;
@@ -92,6 +92,20 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
     auto mouse_t = [&] {
         return std::clamp(to_t(io.MousePos.x), 0.0, duration);
     };
+
+    // ---- wheel zoom over the whole widget ----------------------------
+    // Handled before the ruler/clip-bar buttons so a seek issued in the
+    // same frame as a wheel tick uses the post-zoom x-to-time mapping.
+    // Not during an edge drag: the trim follows mouse x, and a zoom that
+    // clamps at the clip bounds shifts the mapping, silently re-trimming
+    // the grabbed edge. IsWindowHovered keeps a popup or modal above the
+    // strip from zooming the timeline underneath it.
+    const ImVec2 widget_max(top.x + w, top.y + ruler_h + bar_h);
+    if (io.MouseWheel != 0.0f && edge_seg_ < 0 && ImGui::IsWindowHovered() &&
+        ImGui::IsMouseHoveringRect(top, widget_max, false)) {
+        zoom_at(mouse_t(), std::pow(1.3, -io.MouseWheel), duration);
+        span = end_ - start_;
+    }
 
     // ---- ruler strip: scrubbing --------------------------------------
     // One exact seek on press (show the clicked frame immediately), fast
@@ -176,6 +190,13 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
                 m.selected = *idx;
         }
     }
+    // The model can change under a live drag (the undo/delete keys still
+    // run); a stale index must not deref out of bounds. Abort the drag.
+    if (edge_seg_ >= static_cast<int>(m.segments.size())) {
+        edge_seg_ = -1;
+        park_target_ = -1;
+        last_park_ = -1;
+    }
     if (edge_seg_ >= 0) {
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             // Release: guarantee the final boundary frame is shown even if
@@ -241,16 +262,6 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
     }
     if (hit_seg >= 0 || edge_seg_ >= 0)
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-
-    // ---- wheel zoom over the whole widget ----------------------------
-    // Not during an edge drag: the trim follows mouse x, and a zoom that
-    // clamps at the clip bounds shifts the x-to-time mapping, silently
-    // re-trimming the grabbed edge.
-    if (io.MouseWheel != 0.0f && edge_seg_ < 0 &&
-        ImGui::IsMouseHoveringRect(top, bar_max, false)) {
-        zoom_at(mouse_t(), std::pow(1.3, -io.MouseWheel), duration);
-        span = end_ - start_;
-    }
 
     // ---- drawing -----------------------------------------------------
     dl->PushClipRect(top, bar_max, true);
@@ -346,7 +357,9 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
     // Playhead across ruler + bar. While scrubbing it tracks the mouse;
     // after a seek it holds on the target until mpv lands there, so it
     // never flashes through intermediate positions.
-    double head = time_pos;
+    // Clamped: with keep-open, mpv can report time-pos a hair past
+    // total_frames/fps at EOF, which would push the playhead off the view.
+    double head = std::min(time_pos, duration);
     if (drag_t_ >= 0) {
         head = drag_t_;
     } else if (pending_t_ >= 0) {

@@ -3,9 +3,11 @@
 // Usage: trimmer VIDEO [--smoke]
 //   --smoke: run ~180 frames unpaused, print what mpv reported, exit 0.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cinttypes>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -208,9 +210,48 @@ int main(int argc, char **argv) {
     Timeline timeline;
     int frames = 0;
     int64_t dw = 0, dh = 0;
-    double mpv_duration = 0.0, time_pos = 0.0;
-    const double duration =
-        vinfo.fps > 0 ? vinfo.total_frames / vinfo.fps : 0.0;
+    double time_pos = 0.0;
+    // fps and total_frames were validated after probe(), so this is > 0.
+    const double duration = vinfo.total_frames / vinfo.fps;
+
+    bool skip_gaps = false;    // G: preview playback hops over gaps
+    int shuttle_dir = 0;       // 0 = not shuttling; -1/+1 while J/L active
+    double shuttle_speed = 1.0;
+    std::string status;        // last action feedback (rejects, saves)
+
+    auto seek_time = [&](double t) {
+        char ts[32];
+        std::snprintf(ts, sizeof ts, "%.6f", t);
+        const char *cmd[] = {"seek", ts, "absolute+exact", nullptr};
+        mpv_command_async(mpv, 0, cmd);
+    };
+    auto seek_frame = [&](int f) { seek_time(f / vinfo.fps); };
+    // Any plain transport action means normal forward playback again; Space
+    // after a J-shuttle must not resume in reverse at 8x.
+    auto reset_shuttle = [&] {
+        shuttle_dir = 0;
+        shuttle_speed = 1.0;
+        mpv_set_property(mpv, "speed", MPV_FORMAT_DOUBLE, &shuttle_speed);
+        mpv_set_property_string(mpv, "play-dir", "+");
+    };
+    auto set_paused = [&](bool p) {
+        reset_shuttle();
+        int flag = p;
+        mpv_set_property(mpv, "pause", MPV_FORMAT_FLAG, &flag);
+    };
+    // J/L shuttle: play at 1x in `dir`; repeat presses double, up to 8x.
+    auto shuttle = [&](int dir, bool paused) {
+        if (!paused && dir == shuttle_dir)
+            shuttle_speed = std::min(shuttle_speed * 2.0, 8.0);
+        else {
+            shuttle_dir = dir;
+            shuttle_speed = 1.0;
+        }
+        mpv_set_property(mpv, "speed", MPV_FORMAT_DOUBLE, &shuttle_speed);
+        mpv_set_property_string(mpv, "play-dir", dir < 0 ? "-" : "+");
+        int flag = 0;
+        mpv_set_property(mpv, "pause", MPV_FORMAT_FLAG, &flag);
+    };
 
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
@@ -230,10 +271,31 @@ int main(int argc, char **argv) {
                 std::future_status::ready)
             peaks = peaks_future.get();
 
-        mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &mpv_duration);
         mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &time_pos);
         mpv_get_property(mpv, "dwidth", MPV_FORMAT_INT64, &dw);
         mpv_get_property(mpv, "dheight", MPV_FORMAT_INT64, &dh);
+        int paused = 0, seeking = 0;
+        mpv_get_property(mpv, "pause", MPV_FORMAT_FLAG, &paused);
+        mpv_get_property(mpv, "seeking", MPV_FORMAT_FLAG, &seeking);
+        const int cur_frame = std::clamp(
+            static_cast<int>(std::lround(time_pos * vinfo.fps)), 0,
+            vinfo.total_frames - 1);
+
+        // Skip-gaps preview: while playing, hop over discarded ranges.
+        // Reactive, checked against the live model every frame, so edits
+        // made during playback take effect immediately. A frame or two of
+        // gap can flash by before the seek lands; fine for a preview.
+        // Reverse shuttle hops backwards; out of kept material pauses.
+        if (skip_gaps && !paused && !seeking &&
+            !model.segment_at(cur_frame)) {
+            std::optional<int> target = shuttle_dir < 0
+                                            ? model.prev_kept_frame(cur_frame)
+                                            : model.next_kept_frame(cur_frame);
+            if (target)
+                seek_frame(*target);
+            else
+                set_paused(true);
+        }
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
@@ -242,26 +304,103 @@ int main(int argc, char **argv) {
         style.FontScaleDpi = g_scale;
 
         if (!io.WantTextInput) {
-            if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
-                const char *cmd[] = {"cycle", "pause", nullptr};
-                mpv_command_async(mpv, 0, cmd);
+            const bool ctrl = io.KeyCtrl, shift = io.KeyShift;
+            // Each key is checked independently, not an else-chain: two
+            // keys landing in the same UI frame (easy during a seek stall)
+            // must both fire, not drop the later one.
+            if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false) && !shift) {
+                if (!model.undo())
+                    status = "Nothing to undo.";
             }
-            if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) {
-                const char *cmd[] = {"frame-step", nullptr};
-                mpv_command_async(mpv, 0, cmd);
+            if (ctrl && ((ImGui::IsKeyPressed(ImGuiKey_Z, false) && shift) ||
+                         ImGui::IsKeyPressed(ImGuiKey_Y, false))) {
+                if (!model.redo())
+                    status = "Nothing to redo.";
             }
-            if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
-                const char *cmd[] = {"frame-back-step", nullptr};
-                mpv_command_async(mpv, 0, cmd);
+            if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+                try {
+                    std::string p = model.save();
+                    status = "Saved " + p.substr(p.find_last_of('/') + 1);
+                } catch (const std::exception &e) {
+                    status = e.what();
+                }
             }
-            if (ImGui::IsKeyPressed(ImGuiKey_Backslash, false))
-                timeline.zoom_fit(duration);
-            if (ImGui::IsKeyPressed(ImGuiKey_Equal) ||
-                ImGui::IsKeyPressed(ImGuiKey_KeypadAdd))
-                timeline.zoom_at(time_pos, 1.0 / 1.4, duration);
-            if (ImGui::IsKeyPressed(ImGuiKey_Minus) ||
-                ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract))
-                timeline.zoom_at(time_pos, 1.4, duration);
+            if (!ctrl) {
+                if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+                    reset_shuttle();
+                    const char *cmd[] = {"cycle", "pause", nullptr};
+                    mpv_command_async(mpv, 0, cmd);
+                }
+                if (ImGui::IsKeyPressed(ImGuiKey_J, false))
+                    shuttle(-1, paused);
+                if (ImGui::IsKeyPressed(ImGuiKey_K, false))
+                    set_paused(true);
+                if (ImGui::IsKeyPressed(ImGuiKey_L, false))
+                    shuttle(1, paused);
+                if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) {
+                    if (shift) {
+                        seek_time(time_pos + 1.0);
+                    } else {
+                        const char *cmd[] = {"frame-step", nullptr};
+                        mpv_command_async(mpv, 0, cmd);
+                    }
+                }
+                if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
+                    if (shift) {
+                        seek_time(time_pos - 1.0);
+                    } else {
+                        const char *cmd[] = {"frame-back-step", nullptr};
+                        mpv_command_async(mpv, 0, cmd);
+                    }
+                }
+                if (ImGui::IsKeyPressed(ImGuiKey_Home, false))
+                    seek_frame(0);
+                if (ImGui::IsKeyPressed(ImGuiKey_End, false))
+                    seek_frame(vinfo.total_frames - 1);
+                if (ImGui::IsKeyPressed(ImGuiKey_I, false)) {
+                    if (!model.set_in(model.selected, cur_frame))
+                        status =
+                            "In point must be inside the selected segment.";
+                }
+                if (ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+                    if (!model.set_out(model.selected, cur_frame))
+                        status =
+                            "Out point must be inside the selected segment.";
+                }
+                if (ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+                    // The razor cuts wherever the playhead is, whatever
+                    // segment it's over (not just the selected one), so it
+                    // works while the timeline plays.
+                    if (std::optional<int> idx = model.segment_at(cur_frame)) {
+                        if (!model.split(*idx, cur_frame))
+                            status =
+                                "Already a boundary here, nothing to cut.";
+                    } else {
+                        status =
+                            "Playhead is in a discarded gap, nothing to cut.";
+                    }
+                }
+                if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+                    if (shift) {
+                        if (!model.merge(model.selected))
+                            status = "Only one segment, nothing to cancel.";
+                    } else if (!model.delete_segment(model.selected)) {
+                        status = "Can't delete the last remaining segment.";
+                    }
+                }
+                if (ImGui::IsKeyPressed(ImGuiKey_G, false)) {
+                    skip_gaps = !skip_gaps;
+                    status = skip_gaps ? "Skip gaps: on" : "Skip gaps: off";
+                }
+                if (ImGui::IsKeyPressed(ImGuiKey_Backslash, false))
+                    timeline.zoom_fit(duration);
+                if (ImGui::IsKeyPressed(ImGuiKey_Equal) ||
+                    ImGui::IsKeyPressed(ImGuiKey_KeypadAdd))
+                    timeline.zoom_at(time_pos, 1.0 / 1.4, duration);
+                if (ImGui::IsKeyPressed(ImGuiKey_Minus) ||
+                    ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract))
+                    timeline.zoom_at(time_pos, 1.4, duration);
+            }
         }
 
         ImGuiViewport *vp = ImGui::GetMainViewport();
@@ -272,7 +411,9 @@ int main(int argc, char **argv) {
                          ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoBringToFrontOnFocus);
 
-        float tl_h = Timeline::height();
+        // The bottom block: one status line above the timeline widget.
+        float tl_h =
+            Timeline::height() + ImGui::GetTextLineHeightWithSpacing();
         ImVec2 avail = ImGui::GetContentRegionAvail();
         ImVec2 vid_area(avail.x, avail.y - tl_h - style.ItemSpacing.y);
 
@@ -304,6 +445,7 @@ int main(int argc, char **argv) {
 
         ImGui::SetCursorPosY(ImGui::GetWindowHeight() - tl_h -
                              style.WindowPadding.y);
+        ImGui::TextUnformatted(status.c_str());
         timeline.draw(model, mpv, kfs, peaks ? &*peaks : nullptr, time_pos);
         ImGui::End();
 
@@ -323,7 +465,9 @@ int main(int argc, char **argv) {
     // otherwise keep the process alive long after the window is gone).
     peaks_cancel = true;
 
-    if (smoke)
+    if (smoke) {
+        double mpv_duration = 0.0;
+        mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &mpv_duration);
         std::printf(
             "smoke: frames=%d video=%" PRId64 "x%" PRId64
             " duration=%.3f time-pos=%.3f scale=%.2f segments=%zu kfs=%zu "
@@ -331,6 +475,7 @@ int main(int argc, char **argv) {
             frames, dw, dh, mpv_duration, time_pos, g_scale.load(),
             model.segments.size(), kfs.size(),
             peaks ? peaks->mins.size() : 0);
+    }
 
     mpv_render_context_free(rctx);
     mpv_terminate_destroy(mpv);
