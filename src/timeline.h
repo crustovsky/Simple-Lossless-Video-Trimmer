@@ -31,6 +31,18 @@ public:
     // Zoom by `factor` (<1 zooms in) keeping time `t` fixed on screen.
     void zoom_at(double t, double factor, double duration);
 
+    // The time the playhead is drawn at: the scrub/seek target while one
+    // is in flight, else `time_pos`. Edits keyed to the playhead must use
+    // this, or a Cut right after a click-seek lands at the old position
+    // instead of the frame the user sees.
+    double display_time(double time_pos) const {
+        if (drag_t_ >= 0)
+            return drag_t_;
+        if (pending_t_ >= 0)
+            return pending_t_;
+        return time_pos;
+    }
+
 private:
     void set_pending(double t);  // playhead holds `t` until mpv lands there
 

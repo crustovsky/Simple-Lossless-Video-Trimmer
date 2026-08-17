@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <future>
 #include <optional>
 #include <string>
@@ -90,6 +91,10 @@ struct VideoFbo {
 std::atomic<bool> g_mpv_redraw{true};
 std::atomic<float> g_scale{1.0f};
 
+constexpr const char *VFR_WARNING =
+    "Variable frame rate source: cuts may land off the previewed frame "
+    "(CFR remux recommended).";
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -120,9 +125,7 @@ int main(int argc, char **argv) {
     if (vinfo.fps <= 0 || vinfo.total_frames <= 0)
         die("could not determine frame rate / duration of this source");
     if (vinfo.vfr)
-        std::fprintf(stderr,
-                     "trimmer: warning: variable frame rate source; frame "
-                     "mapping may drift (CFR remux recommended)\n");
+        std::fprintf(stderr, "trimmer: warning: %s\n", VFR_WARNING);
     Model model(path, vinfo.fps, vinfo.total_frames);
     try {
         model.load_sidecar();
@@ -152,10 +155,13 @@ int main(int argc, char **argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-    GLFWwindow *win = glfwCreateWindow(1280, 800, "trimmer (spike)", nullptr,
+    GLFWwindow *win = glfwCreateWindow(1280, 800, "trimmer", nullptr,
                                        nullptr);
     if (!win)
         die("glfwCreateWindow failed");
+    // Keeps the toolbar row reachable; below this the layout has no
+    // wrapping and controls would clip off the window edge.
+    glfwSetWindowSizeLimits(win, 640, 480, GLFW_DONT_CARE, GLFW_DONT_CARE);
     glfwMakeContextCurrent(win);
     glfwSwapInterval(1);
 
@@ -218,6 +224,9 @@ int main(int argc, char **argv) {
     int shuttle_dir = 0;       // 0 = not shuttling; -1/+1 while J/L active
     double shuttle_speed = 1.0;
     std::string status;        // last action feedback (rejects, saves)
+    const std::string base_name =
+        std::filesystem::path(path).filename().string();
+    int title_dirty = -1;  // model.dirty the window title last reflected
 
     auto seek_time = [&](double t) {
         char ts[32];
@@ -253,6 +262,46 @@ int main(int argc, char **argv) {
         mpv_set_property(mpv, "pause", MPV_FORMAT_FLAG, &flag);
     };
 
+    // Segment actions, shared by the keyboard and the toolbar buttons.
+    auto do_split = [&](int f) {
+        // The razor cuts wherever the playhead is, whatever segment it's
+        // over (not just the selected one), so it works while playing.
+        if (std::optional<int> idx = model.segment_at(f)) {
+            if (!model.split(*idx, f))
+                status = "Already a boundary here, nothing to cut.";
+        } else {
+            status = "Playhead is in a discarded gap, nothing to cut.";
+        }
+    };
+    auto do_set_in = [&](int f) {
+        if (!model.set_in(model.selected, f))
+            status = "In point must be inside the selected segment.";
+    };
+    auto do_set_out = [&](int f) {
+        if (!model.set_out(model.selected, f))
+            status = "Out point must be inside the selected segment.";
+    };
+    auto do_cancel = [&] {
+        if (!model.merge(model.selected))
+            status = "Only one segment, nothing to cancel.";
+    };
+    auto do_delete = [&] {
+        if (!model.delete_segment(model.selected))
+            status = "Can't delete the last remaining segment.";
+    };
+    auto do_save = [&] {
+        try {
+            std::string p = model.save();
+            status =
+                "Saved " + std::filesystem::path(p).filename().string();
+        } catch (const std::exception &e) {
+            status = e.what();
+        }
+    };
+    auto announce_skip = [&] {
+        status = skip_gaps ? "Skip gaps: on" : "Skip gaps: off";
+    };
+
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
         for (;;) {
@@ -271,15 +320,25 @@ int main(int argc, char **argv) {
                 std::future_status::ready)
             peaks = peaks_future.get();
 
+        if (title_dirty != static_cast<int>(model.dirty)) {
+            title_dirty = model.dirty;
+            std::string t = std::string(model.dirty ? "*" : "") + base_name +
+                            " - trimmer";
+            glfwSetWindowTitle(win, t.c_str());
+        }
+
         mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &time_pos);
         mpv_get_property(mpv, "dwidth", MPV_FORMAT_INT64, &dw);
         mpv_get_property(mpv, "dheight", MPV_FORMAT_INT64, &dh);
         int paused = 0, seeking = 0;
         mpv_get_property(mpv, "pause", MPV_FORMAT_FLAG, &paused);
         mpv_get_property(mpv, "seeking", MPV_FORMAT_FLAG, &seeking);
+        // Keyed to the playhead as drawn (the seek target while one is in
+        // flight), not raw time-pos, so edits land on the frame shown.
         const int cur_frame = std::clamp(
-            static_cast<int>(std::lround(time_pos * vinfo.fps)), 0,
-            vinfo.total_frames - 1);
+            static_cast<int>(
+                std::lround(timeline.display_time(time_pos) * vinfo.fps)),
+            0, vinfo.total_frames - 1);
 
         // Skip-gaps preview: while playing, hop over discarded ranges.
         // Reactive, checked against the live model every frame, so edits
@@ -317,14 +376,8 @@ int main(int argc, char **argv) {
                 if (!model.redo())
                     status = "Nothing to redo.";
             }
-            if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
-                try {
-                    std::string p = model.save();
-                    status = "Saved " + p.substr(p.find_last_of('/') + 1);
-                } catch (const std::exception &e) {
-                    status = e.what();
-                }
-            }
+            if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
+                do_save();
             if (!ctrl) {
                 if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
                     reset_shuttle();
@@ -357,40 +410,21 @@ int main(int argc, char **argv) {
                     seek_frame(0);
                 if (ImGui::IsKeyPressed(ImGuiKey_End, false))
                     seek_frame(vinfo.total_frames - 1);
-                if (ImGui::IsKeyPressed(ImGuiKey_I, false)) {
-                    if (!model.set_in(model.selected, cur_frame))
-                        status =
-                            "In point must be inside the selected segment.";
-                }
-                if (ImGui::IsKeyPressed(ImGuiKey_O, false)) {
-                    if (!model.set_out(model.selected, cur_frame))
-                        status =
-                            "Out point must be inside the selected segment.";
-                }
-                if (ImGui::IsKeyPressed(ImGuiKey_S, false)) {
-                    // The razor cuts wherever the playhead is, whatever
-                    // segment it's over (not just the selected one), so it
-                    // works while the timeline plays.
-                    if (std::optional<int> idx = model.segment_at(cur_frame)) {
-                        if (!model.split(*idx, cur_frame))
-                            status =
-                                "Already a boundary here, nothing to cut.";
-                    } else {
-                        status =
-                            "Playhead is in a discarded gap, nothing to cut.";
-                    }
-                }
+                if (ImGui::IsKeyPressed(ImGuiKey_I, false))
+                    do_set_in(cur_frame);
+                if (ImGui::IsKeyPressed(ImGuiKey_O, false))
+                    do_set_out(cur_frame);
+                if (ImGui::IsKeyPressed(ImGuiKey_S, false))
+                    do_split(cur_frame);
                 if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-                    if (shift) {
-                        if (!model.merge(model.selected))
-                            status = "Only one segment, nothing to cancel.";
-                    } else if (!model.delete_segment(model.selected)) {
-                        status = "Can't delete the last remaining segment.";
-                    }
+                    if (shift)
+                        do_cancel();
+                    else
+                        do_delete();
                 }
                 if (ImGui::IsKeyPressed(ImGuiKey_G, false)) {
                     skip_gaps = !skip_gaps;
-                    status = skip_gaps ? "Skip gaps: on" : "Skip gaps: off";
+                    announce_skip();
                 }
                 if (ImGui::IsKeyPressed(ImGuiKey_Backslash, false))
                     timeline.zoom_fit(duration);
@@ -411,9 +445,10 @@ int main(int argc, char **argv) {
                          ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoBringToFrontOnFocus);
 
-        // The bottom block: one status line above the timeline widget.
-        float tl_h =
-            Timeline::height() + ImGui::GetTextLineHeightWithSpacing();
+        // The bottom block: toolbar, status line, timeline widget.
+        float tl_h = Timeline::height() +
+                     ImGui::GetTextLineHeightWithSpacing() +
+                     ImGui::GetFrameHeightWithSpacing();
         ImVec2 avail = ImGui::GetContentRegionAvail();
         ImVec2 vid_area(avail.x, avail.y - tl_h - style.ItemSpacing.y);
 
@@ -445,6 +480,44 @@ int main(int argc, char **argv) {
 
         ImGui::SetCursorPosY(ImGui::GetWindowHeight() - tl_h -
                              style.WindowPadding.y);
+        if (ImGui::Button("Cut"))
+            do_split(cur_frame);
+        ImGui::SetItemTooltip("Razor split at the playhead (S)");
+        ImGui::SameLine();
+        if (ImGui::Button("Set In"))
+            do_set_in(cur_frame);
+        ImGui::SetItemTooltip("Set the selected segment's in point (I)");
+        ImGui::SameLine();
+        if (ImGui::Button("Set Out"))
+            do_set_out(cur_frame);
+        ImGui::SetItemTooltip("Set the selected segment's out point (O)");
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel Segment"))
+            do_cancel();
+        ImGui::SetItemTooltip(
+            "Dissolve the segment's boundaries into a neighbour, keeping "
+            "its video (Shift+Del)");
+        ImGui::SameLine();
+        if (ImGui::Button("Delete Segment"))
+            do_delete();
+        ImGui::SetItemTooltip("Discard the selected segment (Del)");
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Skip Gaps", &skip_gaps))
+            announce_skip();
+        ImGui::SetItemTooltip(
+            "Preview the cut: playback hops over discarded gaps (G)");
+        ImGui::SameLine();
+        if (ImGui::Button("Save"))
+            do_save();
+        ImGui::SetItemTooltip("Save the project sidecar (Ctrl+S)");
+        // Persistent VFR indicator: the status string is transient (any
+        // action feedback overwrites it), and drifting cuts deserve a
+        // notice that survives the session.
+        if (vinfo.vfr) {
+            ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.2f, 1.0f), "[VFR]");
+            ImGui::SetItemTooltip("%s", VFR_WARNING);
+            ImGui::SameLine();
+        }
         ImGui::TextUnformatted(status.c_str());
         timeline.draw(model, mpv, kfs, peaks ? &*peaks : nullptr, time_pos);
         ImGui::End();

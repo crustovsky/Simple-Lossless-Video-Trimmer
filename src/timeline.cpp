@@ -359,11 +359,8 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
     // never flashes through intermediate positions.
     // Clamped: with keep-open, mpv can report time-pos a hair past
     // total_frames/fps at EOF, which would push the playhead off the view.
-    double head = std::min(time_pos, duration);
-    if (drag_t_ >= 0) {
-        head = drag_t_;
-    } else if (pending_t_ >= 0) {
-        head = pending_t_;
+    double head = std::min(display_time(time_pos), duration);
+    if (drag_t_ < 0 && pending_t_ >= 0) {
         int seeking = 0;
         mpv_get_property(mpv, "seeking", MPV_FORMAT_FLAG, &seeking);
         // Normally cleared when mpv lands near the target. The idle-time
