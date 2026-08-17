@@ -54,7 +54,8 @@ std::string peaks_path(const std::string &source) {
     return source + ".peaks";
 }
 
-Peaks extract(const std::string &source, int pps) {
+Peaks extract(const std::string &source, int pps,
+              const std::atomic<bool> *cancel) {
     // 8 kHz at the default pps; buckets divide the rate exactly.
     int rate = pps * 160;
     int per_bucket = rate / pps;
@@ -84,13 +85,16 @@ Peaks extract(const std::string &source, int pps) {
             flush_bucket(&samples[i], per_bucket);
     };
 
+    bool was_cancelled = false;
     subprocess::RunResult r = subprocess::run_sink(
         {
             paths::binary_path("ffmpeg"), "-v", "error",
             "-i", source, "-map", "0:a:0",
             "-ac", "1", "-ar", std::to_string(rate), "-f", "s16le", "-",
         },
-        on_data);
+        on_data, cancel, &was_cancelled);
+    if (was_cancelled)
+        throw std::runtime_error("Peak extraction cancelled");
     if (pending.size() >= 2) {  // trailing partial bucket
         std::vector<int16_t> samples(pending.size() / 2);
         std::memcpy(samples.data(), pending.data(), samples.size() * 2);
@@ -148,10 +152,10 @@ std::optional<Peaks> load(const std::string &source) {
     return peaks;
 }
 
-Peaks get(const std::string &source) {
+Peaks get(const std::string &source, const std::atomic<bool> *cancel) {
     if (std::optional<Peaks> cached = load(source))
         return *cached;
-    Peaks peaks = extract(source);
+    Peaks peaks = extract(source, PEAKS_PER_SECOND, cancel);
     save(source, peaks);
     return peaks;
 }

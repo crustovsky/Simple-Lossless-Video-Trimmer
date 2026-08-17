@@ -1,18 +1,18 @@
-// Spike: mpv render API drawing into an ImGui layout, plus a scrubbable,
-// zoomable timeline strip. Scope and exit criteria in CLAUDE.md ("Spike").
+// Entry point: window, GL context, mpv render loop, layout, shortcuts.
 //
 // Usage: trimmer VIDEO [--smoke]
 //   --smoke: run ~180 frames unpaused, print what mpv reported, exit 0.
 
-#include <algorithm>
 #include <atomic>
-#include <cmath>
+#include <chrono>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <iterator>
+#include <future>
+#include <optional>
+#include <string>
 
 #include <epoxy/gl.h>
 #include <GLFW/glfw3.h>
@@ -23,6 +23,11 @@
 
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
+
+#include "cutter.h"
+#include "model.h"
+#include "timeline.h"
+#include "waveform.h"
 
 namespace {
 
@@ -80,148 +85,6 @@ struct VideoFbo {
     }
 };
 
-struct TimelineView {
-    double start = 0.0, end = 0.0;  // visible window, seconds
-    double drag_t = -1.0;      // scrub target while the mouse is down
-    double last_seek = -1.0;   // last keyframe-seek target sent to mpv
-    bool dragging = false;     // moved past the click threshold
-    double pending_t = -1.0;   // exact-seek target mpv hasn't landed on yet
-};
-
-void mpv_seek(mpv_handle *mpv, double t, const char *flags) {
-    char ts[32];
-    std::snprintf(ts, sizeof ts, "%.6f", t);
-    const char *cmd[] = {"seek", ts, flags, nullptr};
-    mpv_command_async(mpv, 0, cmd);
-}
-
-void fmt_time(double t, char *buf, size_t n) {
-    if (t < 0)
-        t = 0;
-    int total = static_cast<int>(t);
-    std::snprintf(buf, n, "%d:%02d:%06.3f", total / 3600, total / 60 % 60,
-                  std::fmod(t, 60.0));
-}
-
-void mpv_run(mpv_handle *mpv, const char *name) {
-    const char *cmd[] = {name, nullptr};
-    mpv_command_async(mpv, 0, cmd);
-}
-
-// Full-width strip: zoomable view of [0, duration], click/drag seeks,
-// adaptive ruler ticks, playhead.
-void draw_timeline(mpv_handle *mpv, TimelineView &v, double duration,
-                   double time_pos, float bar_h) {
-    char cur[32], total[32];
-    fmt_time(time_pos, cur, sizeof cur);
-    fmt_time(duration, total, sizeof total);
-    ImGui::Text("%s / %s  (%.1fx zoom, scroll to zoom, click to seek)", cur,
-                total, duration > 0 ? duration / (v.end - v.start) : 1.0);
-    if (duration <= 0)
-        return;
-
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    float w = ImGui::GetContentRegionAvail().x;
-    ImGui::InvisibleButton("timeline", ImVec2(w, bar_h));
-    bool hovered = ImGui::IsItemHovered();
-    bool active = ImGui::IsItemActive();
-    ImGuiIO &io = ImGui::GetIO();
-    double span = v.end - v.start;
-    auto to_x = [&](double t) {
-        return p.x + static_cast<float>((t - v.start) / span * w);
-    };
-    auto to_t = [&](float x) { return v.start + (x - p.x) / w * span; };
-
-    if (hovered && io.MouseWheel != 0.0f) {
-        double t = to_t(io.MousePos.x);
-        double min_span = std::min(0.1, duration);
-        double ns = std::clamp(span * std::pow(1.3, -io.MouseWheel), min_span,
-                               duration);
-        v.start = std::clamp(t - (t - v.start) * (ns / span), 0.0,
-                             duration - ns);
-        v.end = v.start + ns;
-        span = ns;
-    }
-    // Scrub like an NLE: fast keyframe seeks while dragging (exact seeks
-    // decode from the previous keyframe and can't keep up), then one exact
-    // seek on release to land on the precise frame. A plain click skips
-    // the keyframe seek entirely; otherwise the video first snaps to the
-    // nearest keyframe and then moves again to the exact target.
-    if (ImGui::IsItemActivated()) {
-        // Show the clicked frame on press, not on release.
-        double t = std::clamp(to_t(io.MousePos.x), 0.0, duration);
-        mpv_seek(mpv, t, "absolute+exact");
-        v.pending_t = t;
-    }
-    if (active) {
-        double t = std::clamp(to_t(io.MousePos.x), 0.0, duration);
-        v.drag_t = t;
-        if (!v.dragging && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.0f))
-            v.dragging = true;
-        if (v.dragging &&
-            (v.last_seek < 0 ||
-             std::abs(t - v.last_seek) / span * w >= 1.0)) {  // moved >= 1px
-            mpv_seek(mpv, t, "absolute+keyframes");
-            v.last_seek = t;
-        }
-    } else if (v.drag_t >= 0) {
-        if (v.dragging) {
-            mpv_seek(mpv, v.drag_t, "absolute+exact");
-            v.pending_t = v.drag_t;
-        }
-        v.drag_t = -1.0;
-        v.last_seek = -1.0;
-        v.dragging = false;
-    }
-
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    ImVec2 p1(p.x + w, p.y + bar_h);
-    dl->PushClipRect(p, p1, true);
-    dl->AddRectFilled(p, p1, ImGui::GetColorU32(ImGuiCol_FrameBg), 4.0f);
-
-    // Ruler: coarsest step from the list that still spaces ticks >= 80px.
-    static const double steps[] = {0.1, 0.5, 1,   2,   5,    10,  30,
-                                   60,  120, 300, 600, 1800, 3600};
-    double step = steps[std::size(steps) - 1];
-    for (double s : steps)
-        if (s / span * w >= 80.0) {
-            step = s;
-            break;
-        }
-    ImU32 tick_col = ImGui::GetColorU32(ImGuiCol_Text, 0.35f);
-    for (double t = std::ceil(v.start / step) * step; t <= v.end; t += step) {
-        float x = to_x(t);
-        dl->AddLine(ImVec2(x, p.y), ImVec2(x, p.y + bar_h * 0.35f), tick_col);
-        char label[32];
-        fmt_time(t, label, sizeof label);
-        label[std::strlen(label) - 4] = '\0';  // drop .mmm for ruler labels
-        dl->AddText(ImVec2(x + 3, p.y + 2), tick_col, label);
-    }
-
-    // While scrubbing, draw the playhead at the drag target so the UI
-    // tracks the mouse even when the video lags a frame behind; after
-    // release, hold it on the exact-seek target until mpv lands there, so
-    // the playhead never flashes through intermediate positions.
-    double head = time_pos;
-    if (v.drag_t >= 0) {
-        head = v.drag_t;
-    } else if (v.pending_t >= 0) {
-        head = v.pending_t;
-        int seeking = 0;
-        mpv_get_property(mpv, "seeking", MPV_FORMAT_FLAG, &seeking);
-        if (!seeking && std::abs(time_pos - v.pending_t) < 0.5)
-            v.pending_t = -1.0;
-    }
-    if (head >= v.start && head <= v.end) {
-        float x = to_x(head);
-        ImU32 col = IM_COL32(230, 60, 60, 255);
-        dl->AddLine(ImVec2(x, p.y), ImVec2(x, p1.y), col, 2.0f);
-        dl->AddTriangleFilled(ImVec2(x - 5, p.y), ImVec2(x + 5, p.y),
-                              ImVec2(x, p.y + 6), col);
-    }
-    dl->PopClipRect();
-}
-
 std::atomic<bool> g_mpv_redraw{true};
 std::atomic<float> g_scale{1.0f};
 
@@ -238,6 +101,45 @@ int main(int argc, char **argv) {
     }
     if (!path)
         die("usage: trimmer VIDEO [--smoke]");
+
+    // Probe + keyframe scan up front (still synchronous; the async modal
+    // comes with the export/load step).
+    cutter::VideoInfo vinfo;
+    std::vector<double> kfs;
+    try {
+        vinfo = cutter::probe(path);
+        kfs = cutter::keyframes(path);
+    } catch (const std::exception &e) {
+        die(e.what());
+    }
+    // probe() only throws for a missing video stream; a source it cannot
+    // time (fps 0/0, zero duration) would otherwise limp along as a dead
+    // Model. Fail loudly instead.
+    if (vinfo.fps <= 0 || vinfo.total_frames <= 0)
+        die("could not determine frame rate / duration of this source");
+    if (vinfo.vfr)
+        std::fprintf(stderr,
+                     "trimmer: warning: variable frame rate source; frame "
+                     "mapping may drift (CFR remux recommended)\n");
+    Model model(path, vinfo.fps, vinfo.total_frames);
+    try {
+        model.load_sidecar();
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "trimmer: %s (ignoring sidecar)\n", e.what());
+    }
+    std::atomic<bool> peaks_cancel{false};
+    auto peaks_future = std::async(
+        std::launch::async,
+        [src = std::string(path),
+         &peaks_cancel]() -> std::optional<waveform::Peaks> {
+            try {
+                return waveform::get(src, &peaks_cancel);
+            } catch (const std::exception &e) {
+                std::fprintf(stderr, "trimmer: waveform: %s\n", e.what());
+                return std::nullopt;
+            }
+        });
+    std::optional<waveform::Peaks> peaks;
 
     glfwSetErrorCallback([](int err, const char *desc) {
         std::fprintf(stderr, "glfw: error %d: %s\n", err, desc);
@@ -303,11 +205,12 @@ int main(int argc, char **argv) {
     check_mpv(mpv_command(mpv, loadcmd), "loadfile");
 
     VideoFbo vfbo;
-    TimelineView view;
-    bool view_init = false;
+    Timeline timeline;
     int frames = 0;
     int64_t dw = 0, dh = 0;
-    double duration = 0.0, time_pos = 0.0;
+    double mpv_duration = 0.0, time_pos = 0.0;
+    const double duration =
+        vinfo.fps > 0 ? vinfo.total_frames / vinfo.fps : 0.0;
 
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
@@ -322,15 +225,15 @@ int main(int argc, char **argv) {
                 glfwSetWindowShouldClose(win, GLFW_TRUE);
             }
         }
+        if (peaks_future.valid() &&
+            peaks_future.wait_for(std::chrono::seconds(0)) ==
+                std::future_status::ready)
+            peaks = peaks_future.get();
 
-        mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &duration);
+        mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &mpv_duration);
         mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &time_pos);
         mpv_get_property(mpv, "dwidth", MPV_FORMAT_INT64, &dw);
         mpv_get_property(mpv, "dheight", MPV_FORMAT_INT64, &dh);
-        if (!view_init && duration > 0) {
-            view = {0.0, duration};
-            view_init = true;
-        }
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
@@ -343,10 +246,22 @@ int main(int argc, char **argv) {
                 const char *cmd[] = {"cycle", "pause", nullptr};
                 mpv_command_async(mpv, 0, cmd);
             }
-            if (ImGui::IsKeyPressed(ImGuiKey_RightArrow))
-                mpv_run(mpv, "frame-step");
-            if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow))
-                mpv_run(mpv, "frame-back-step");
+            if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) {
+                const char *cmd[] = {"frame-step", nullptr};
+                mpv_command_async(mpv, 0, cmd);
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
+                const char *cmd[] = {"frame-back-step", nullptr};
+                mpv_command_async(mpv, 0, cmd);
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_Backslash, false))
+                timeline.zoom_fit(duration);
+            if (ImGui::IsKeyPressed(ImGuiKey_Equal) ||
+                ImGui::IsKeyPressed(ImGuiKey_KeypadAdd))
+                timeline.zoom_at(time_pos, 1.0 / 1.4, duration);
+            if (ImGui::IsKeyPressed(ImGuiKey_Minus) ||
+                ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract))
+                timeline.zoom_at(time_pos, 1.4, duration);
         }
 
         ImGuiViewport *vp = ImGui::GetMainViewport();
@@ -357,9 +272,7 @@ int main(int argc, char **argv) {
                          ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoBringToFrontOnFocus);
 
-        float bar_h = ImGui::GetFrameHeight() * 2.0f;
-        float tl_h = ImGui::GetTextLineHeightWithSpacing() + bar_h +
-                     style.ItemSpacing.y;
+        float tl_h = Timeline::height();
         ImVec2 avail = ImGui::GetContentRegionAvail();
         ImVec2 vid_area(avail.x, avail.y - tl_h - style.ItemSpacing.y);
 
@@ -391,7 +304,7 @@ int main(int argc, char **argv) {
 
         ImGui::SetCursorPosY(ImGui::GetWindowHeight() - tl_h -
                              style.WindowPadding.y);
-        draw_timeline(mpv, view, duration, time_pos, bar_h);
+        timeline.draw(model, mpv, kfs, peaks ? &*peaks : nullptr, time_pos);
         ImGui::End();
 
         ImGui::Render();
@@ -406,12 +319,18 @@ int main(int argc, char **argv) {
         if (smoke && ++frames >= 180)
             break;
     }
+    // Stop a still-running peak extraction (its ffmpeg child would
+    // otherwise keep the process alive long after the window is gone).
+    peaks_cancel = true;
 
     if (smoke)
         std::printf(
             "smoke: frames=%d video=%" PRId64 "x%" PRId64
-            " duration=%.3f time-pos=%.3f scale=%.2f\n",
-            frames, dw, dh, duration, time_pos, g_scale.load());
+            " duration=%.3f time-pos=%.3f scale=%.2f segments=%zu kfs=%zu "
+            "peaks=%zu\n",
+            frames, dw, dh, mpv_duration, time_pos, g_scale.load(),
+            model.segments.size(), kfs.size(),
+            peaks ? peaks->mins.size() : 0);
 
     mpv_render_context_free(rctx);
     mpv_terminate_destroy(mpv);
@@ -421,5 +340,7 @@ int main(int argc, char **argv) {
     ImGui::DestroyContext();
     glfwDestroyWindow(win);
     glfwTerminate();
+    if (peaks_future.valid())
+        peaks_future.wait();
     return 0;
 }

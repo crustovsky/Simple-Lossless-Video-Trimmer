@@ -57,8 +57,9 @@ RunResult run(const std::vector<std::string> &cmd) {
 
 RunResult run_sink(
     const std::vector<std::string> &cmd,
-    const std::function<void(std::string_view)> &on_stdout_data) {
-    return run_impl(cmd, on_stdout_data, nullptr, nullptr);
+    const std::function<void(std::string_view)> &on_stdout_data,
+    const std::atomic<bool> *cancel, bool *cancelled) {
+    return run_impl(cmd, on_stdout_data, cancel, cancelled);
 }
 
 RunResult run_streaming(

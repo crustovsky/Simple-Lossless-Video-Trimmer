@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -32,15 +33,19 @@ struct Peaks {
 std::string peaks_path(const std::string &source);
 
 // Decode the first audio stream to mono PCM and bucket min/max peaks.
-// Throws std::runtime_error when ffmpeg fails (e.g. no audio stream).
-Peaks extract(const std::string &source, int pps = PEAKS_PER_SECOND);
+// Throws std::runtime_error when ffmpeg fails (e.g. no audio stream) or
+// when *cancel became true (the ffmpeg child is terminated).
+Peaks extract(const std::string &source, int pps = PEAKS_PER_SECOND,
+              const std::atomic<bool> *cancel = nullptr);
 
 void save(const std::string &source, const Peaks &peaks);
 
 // Cached peaks, or nullopt when absent/stale/corrupt (regenerate then).
 std::optional<Peaks> load(const std::string &source);
 
-// Load cached peaks or extract-and-cache them.
-Peaks get(const std::string &source);
+// Load cached peaks or extract-and-cache them. `cancel` aborts a running
+// extraction (nothing is cached then; the next run redoes it).
+Peaks get(const std::string &source,
+          const std::atomic<bool> *cancel = nullptr);
 
 }  // namespace waveform

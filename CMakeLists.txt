@@ -62,6 +62,7 @@ target_compile_options(trimmer_core PRIVATE -Wall -Wextra)
 
 add_executable(trimmer
   src/main.cpp
+  src/timeline.cpp
 )
 target_link_libraries(trimmer PRIVATE trimmer_core imgui PkgConfig::mpv
                       PkgConfig::epoxy)
