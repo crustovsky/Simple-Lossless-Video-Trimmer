@@ -7,23 +7,41 @@ timeline, export losslessly where possible.
 Working name; if the rewrite reaches parity it takes over the original name
 and the Python repo gets archived with a pointer.
 
-Status: spike stage. mpv renders into the ImGui layout; a scrubbable,
-zoomable timeline strip with playhead sits below; Space and arrow keys
-work. Run it as `trimmer VIDEO` (`--smoke` for a headless-ish self-check).
-See CLAUDE.md for the full plan, the port map, and the export-pipeline
-findings carried over from the Python implementation.
+Status: feature-complete against the Python reference on Linux. Load
+(async, cancellable), embedded mpv preview, razor cuts, frame-accurate
+in/out trimming, waveform, skip-gaps preview, undo/redo, JSON sidecar
+(byte-compatible with the Python app), smart-render export (merged and
+separate) with a cancellable progress modal. Windows port in progress on
+a branch. See CLAUDE.md for the port map and the export-pipeline findings
+carried over from the Python implementation.
 
 ## Build
 
 ```sh
 cmake -B build -G Ninja
 cmake --build build
-./build/trimmer
+./build/trimmer [VIDEO]
 ```
 
-Needs: cmake, ninja, a C++20 compiler, glfw, libmpv (headers included; on
-Arch: `glfw mpv`). Dear ImGui is fetched at configure time. ffmpeg/ffprobe
-are runtime dependencies, resolved from PATH in dev.
+Needs: cmake, ninja, a C++20 compiler, pkg-config, glfw, libmpv, libepoxy
+(on Arch: `glfw mpv libepoxy`; on Debian/Ubuntu additionally
+`libdbus-1-dev` for the portal file dialogs). Dear ImGui, nlohmann-json,
+Catch2, and nativefiledialog-extended are fetched at configure time.
+ffmpeg/ffprobe are runtime dependencies, resolved from `PATH` (or
+`TRIMMER_FFMPEG` / `TRIMMER_FFPROBE` overrides).
+
+Tests: `ctest --test-dir build` (model, cutter planning, waveform; the
+frame-exactness guards ported from the Python suite).
+
+## Install
+
+```sh
+cmake --install build          # binary, .desktop, hicolor icons
+```
+
+`packaging/PKGBUILD` builds an Arch package; releases carry a
+`linux-x86_64` tarball built on ubuntu-24.04 (glibc ≥ 2.39, needs
+system glfw/libmpv/libepoxy and ffmpeg on `PATH`).
 
 ## License
 
