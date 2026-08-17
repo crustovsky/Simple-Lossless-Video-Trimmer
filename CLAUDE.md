@@ -266,6 +266,22 @@ timeline view, window title) swaps in only on a successful scan, with a
 loaded model (`std::optional<Model>`); toolbar disabled and keys inert
 before the first load.
 
-**Remaining**: packaging/CI (Linux binary + AUR, Windows CreateProcess
-subprocess + mtime-ns stat + static ffmpeg/libmpv, GitHub Actions),
-plus small polish (app icon + .desktop, README).
+**Linux packaging + CI are in**: CMake installs the binary,
+`packaging/trimmer.desktop`, and hicolor icons (PNGs committed,
+rendered from the Python repo's single-sourced artwork, see
+`packaging/icons/README.md`); default build type Release (1.6 MB
+binary); the window sets app id / WM class "trimmer" via GLFW 3.4
+hints (guarded, so builds against GLFW 3.3 simply skip them) so the
+desktop icon resolves from the installed entry on Wayland/X11.
+`packaging/PKGBUILD` (AUR, for when the repo goes public; sha256
+pinned on release) was validated with a local makepkg run.
+`.github/workflows/ci.yml` builds + tests on ubuntu-24.04;
+`release.yml` (v* tags + workflow_dispatch) packages a
+`trimmer-<ver>-linux-x86_64.tar.gz` (glibc floor 2.39). Both verified
+green on real runs; the CI artifact runs on Arch (sonames resolve,
+--smoke passes).
+
+**Remaining**: the Windows port (parked on the `windows-port` branch
+as a WIP commit with known review findings to fix; plus a UTF-8
+active-code-page manifest + icon via a windres resource, and a Windows
+CI job), then final polish and a full review sweep before tagging.
