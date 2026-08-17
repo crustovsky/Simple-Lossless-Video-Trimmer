@@ -59,8 +59,13 @@ std::string strip(const std::string &s) {
     return s.substr(a, b - a + 1);
 }
 
-std::string run_checked(const std::vector<std::string> &cmd) {
-    subprocess::RunResult r = subprocess::run(cmd);
+std::string run_checked(const std::vector<std::string> &cmd,
+                        const std::atomic<bool> *cancel = nullptr) {
+    bool cancelled = false;
+    subprocess::RunResult r =
+        subprocess::run_streaming(cmd, nullptr, cancel, &cancelled);
+    if (cancelled)
+        throw LoadCancelled();
     if (r.status != 0)
         throw std::runtime_error("Command failed (" +
                                  std::to_string(r.status) + "): " +
@@ -277,8 +282,10 @@ int total_frames_planned(const std::vector<std::vector<Part>> &plans) {
 
 }  // namespace
 
-VideoInfo probe(const std::string &source) {
-    std::string out = run_checked({
+VideoInfo probe(const std::string &source,
+                const std::atomic<bool> *cancel) {
+    std::string out = run_checked(
+        {
         paths::binary_path("ffprobe"),
         "-v", "error",
         "-show_entries",
@@ -288,7 +295,8 @@ VideoInfo probe(const std::string &source) {
         "stream_side_data=rotation:format=duration",
         "-of", "json",
         source,
-    });
+        },
+        cancel);
     json data = json::parse(out);
     // Named so the vstream/astream pointers below don't dangle.
     json streams = data.value("streams", json::array());
@@ -357,15 +365,18 @@ VideoInfo probe(const std::string &source) {
     return info;
 }
 
-std::vector<double> keyframes(const std::string &source) {
-    std::string out = run_checked({
-        paths::binary_path("ffprobe"),
-        "-v", "error",
-        "-select_streams", "v:0",
-        "-show_entries", "packet=pts_time,flags",
-        "-of", "csv=print_section=0",
-        source,
-    });
+std::vector<double> keyframes(const std::string &source,
+                              const std::atomic<bool> *cancel) {
+    std::string out = run_checked(
+        {
+            paths::binary_path("ffprobe"),
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "packet=pts_time,flags",
+            "-of", "csv=print_section=0",
+            source,
+        },
+        cancel);
     std::vector<double> times;
     std::istringstream lines(out);
     std::string line;
@@ -421,14 +432,20 @@ void assert_supported(const VideoInfo &info) {
                                  "' yet; only aac, ac3, eac3, mp2, mp3.");
 }
 
-bool is_open_gop(const std::string &source, const std::string &vcodec) {
+bool is_open_gop(const std::string &source, const std::string &vcodec,
+                 const std::atomic<bool> *cancel) {
     if (vcodec != "hevc" && vcodec != "h264")
         return false;
-    subprocess::RunResult r = subprocess::run({
-        paths::binary_path("ffmpeg"), "-hide_banner", "-loglevel", "trace",
-        "-t", "12", "-i", source, "-map", "0:v:0",
-        "-c", "copy", "-bsf:v", "trace_headers", "-f", "null", "-",
-    });
+    bool cancelled = false;
+    subprocess::RunResult r = subprocess::run_streaming(
+        {
+            paths::binary_path("ffmpeg"), "-hide_banner", "-loglevel",
+            "trace", "-t", "12", "-i", source, "-map", "0:v:0",
+            "-c", "copy", "-bsf:v", "trace_headers", "-f", "null", "-",
+        },
+        nullptr, cancel, &cancelled);
+    if (cancelled)
+        throw LoadCancelled();
     if (r.status != 0) {
         // Don't guess: silently returning false here would mean "closed
         // GOP", green-lighting a copy-splice that may produce a broken

@@ -114,6 +114,7 @@ RunResult run_impl(
 
     RunResult result{0, "", ""};
     bool terminated = false;
+    int term_polls = 0;  // poll rounds since SIGTERM was sent
     struct Stream {
         int fd;
         std::string *sink;
@@ -127,6 +128,11 @@ RunResult run_impl(
             kill(pid, SIGTERM);
             terminated = true;
         }
+        // A child stuck in uninterruptible IO (dead network mount) can
+        // outlive SIGTERM; escalate after ~2s so a cancel can't hang the
+        // caller forever.
+        if (terminated && ++term_polls == 10)
+            kill(pid, SIGKILL);
         pollfd fds[2];
         int n = 0;
         for (Stream &s : streams)

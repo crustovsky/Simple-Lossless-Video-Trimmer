@@ -1,6 +1,7 @@
 // Entry point: window, GL context, mpv render loop, layout, shortcuts.
 //
-// Usage: trimmer VIDEO [--smoke]
+// Usage: trimmer [VIDEO] [--smoke]
+//   With no VIDEO an open dialog appears; Ctrl+O opens another file.
 //   --smoke: run ~180 frames unpaused, print what mpv reported, exit 0.
 
 #include <algorithm>
@@ -99,6 +100,42 @@ constexpr const char *VFR_WARNING =
     "Variable frame rate source: cuts may land off the previewed frame "
     "(CFR remux recommended).";
 
+constexpr const char *NO_FILE_HINT = "No file loaded. Ctrl+O opens one.";
+
+// The load-time scan, run on a worker thread: probe + keyframe scan + GOP
+// scan (the keyframe scan reads every packet and takes seconds on long
+// recordings). Errors and cancellation come back as data, not exceptions;
+// the UI thread decides what to do with them.
+struct LoadResult {
+    cutter::VideoInfo vinfo;
+    std::vector<double> kfs;
+    std::string error;       // non-empty on failure
+    bool cancelled = false;
+};
+
+LoadResult scan_source(const std::string &src,
+                       const std::atomic<bool> *cancel) {
+    LoadResult r;
+    try {
+        r.vinfo = cutter::probe(src, cancel);
+        // probe() only throws for a missing video stream; a source it
+        // cannot time (fps 0/0, zero duration) would limp as a dead Model.
+        if (r.vinfo.fps <= 0 || r.vinfo.total_frames <= 0) {
+            r.error = "could not determine frame rate / duration of " + src;
+            return r;
+        }
+        r.kfs = cutter::keyframes(src, cancel);
+        // Must happen at load: an open-GOP source silently copy-splices
+        // into a broken export otherwise.
+        r.vinfo.open_gop = cutter::is_open_gop(src, r.vinfo.vcodec, cancel);
+    } catch (const cutter::LoadCancelled &) {
+        r.cancelled = true;
+    } catch (const std::exception &e) {
+        r.error = e.what();
+    }
+    return r;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -110,48 +147,21 @@ int main(int argc, char **argv) {
         else
             path = argv[i];
     }
-    if (!path)
-        die("usage: trimmer VIDEO [--smoke]");
+    if (smoke && !path)
+        die("usage: trimmer VIDEO --smoke (smoke mode needs a file)");
 
-    // Probe + keyframe scan + GOP scan up front (still synchronous; the
-    // async modal comes with the load step). The GOP scan must run at
-    // load: an open-GOP source silently copy-splices into a broken export
-    // otherwise.
+    // All source state is empty until the first async load completes;
+    // Ctrl+O starts another load and swaps it in on success.
+    std::optional<Model> model;
     cutter::VideoInfo vinfo;
     std::vector<double> kfs;
-    try {
-        vinfo = cutter::probe(path);
-        kfs = cutter::keyframes(path);
-        vinfo.open_gop = cutter::is_open_gop(path, vinfo.vcodec);
-    } catch (const std::exception &e) {
-        die(e.what());
-    }
-    // probe() only throws for a missing video stream; a source it cannot
-    // time (fps 0/0, zero duration) would otherwise limp along as a dead
-    // Model. Fail loudly instead.
-    if (vinfo.fps <= 0 || vinfo.total_frames <= 0)
-        die("could not determine frame rate / duration of this source");
-    if (vinfo.vfr)
-        std::fprintf(stderr, "trimmer: warning: %s\n", VFR_WARNING);
-    Model model(path, vinfo.fps, vinfo.total_frames);
-    try {
-        model.load_sidecar();
-    } catch (const std::exception &e) {
-        std::fprintf(stderr, "trimmer: %s (ignoring sidecar)\n", e.what());
-    }
-    std::atomic<bool> peaks_cancel{false};
-    auto peaks_future = std::async(
-        std::launch::async,
-        [src = std::string(path),
-         &peaks_cancel]() -> std::optional<waveform::Peaks> {
-            try {
-                return waveform::get(src, &peaks_cancel);
-            } catch (const std::exception &e) {
-                std::fprintf(stderr, "trimmer: waveform: %s\n", e.what());
-                return std::nullopt;
-            }
-        });
     std::optional<waveform::Peaks> peaks;
+    std::atomic<bool> peaks_cancel{false};
+    std::future<std::optional<waveform::Peaks>> peaks_future;
+    std::atomic<bool> load_cancel{false};
+    std::future<LoadResult> load_future;
+    std::string loading_path;
+    std::string loading_name;  // its filename, for the modal and the title
 
     glfwSetErrorCallback([](int err, const char *desc) {
         std::fprintf(stderr, "glfw: error %d: %s\n", err, desc);
@@ -224,23 +234,17 @@ int main(int argc, char **argv) {
         },
         nullptr);
 
-    const char *loadcmd[] = {"loadfile", path, nullptr};
-    check_mpv(mpv_command(mpv, loadcmd), "loadfile");
-
     VideoFbo vfbo;
     Timeline timeline;
     int frames = 0;
     int64_t dw = 0, dh = 0;
     double time_pos = 0.0;
-    // fps and total_frames were validated after probe(), so this is > 0.
-    const double duration = vinfo.total_frames / vinfo.fps;
 
     bool skip_gaps = false;    // G: preview playback hops over gaps
     int shuttle_dir = 0;       // 0 = not shuttling; -1/+1 while J/L active
     double shuttle_speed = 1.0;
     std::string status;        // last action feedback (rejects, saves)
-    const std::string base_name =
-        std::filesystem::path(path).filename().string();
+    std::string base_name;     // loaded file's name; empty before a load
     int title_dirty = -1;  // model.dirty the window title last reflected
 
     auto seek_time = [&](double t) {
@@ -278,35 +282,36 @@ int main(int argc, char **argv) {
     };
 
     // Segment actions, shared by the keyboard and the toolbar buttons.
+    // All callers are gated on a loaded model.
     auto do_split = [&](int f) {
         // The razor cuts wherever the playhead is, whatever segment it's
         // over (not just the selected one), so it works while playing.
-        if (std::optional<int> idx = model.segment_at(f)) {
-            if (!model.split(*idx, f))
+        if (std::optional<int> idx = model->segment_at(f)) {
+            if (!model->split(*idx, f))
                 status = "Already a boundary here, nothing to cut.";
         } else {
             status = "Playhead is in a discarded gap, nothing to cut.";
         }
     };
     auto do_set_in = [&](int f) {
-        if (!model.set_in(model.selected, f))
+        if (!model->set_in(model->selected, f))
             status = "In point must be inside the selected segment.";
     };
     auto do_set_out = [&](int f) {
-        if (!model.set_out(model.selected, f))
+        if (!model->set_out(model->selected, f))
             status = "Out point must be inside the selected segment.";
     };
     auto do_cancel = [&] {
-        if (!model.merge(model.selected))
+        if (!model->merge(model->selected))
             status = "Only one segment, nothing to cancel.";
     };
     auto do_delete = [&] {
-        if (!model.delete_segment(model.selected))
+        if (!model->delete_segment(model->selected))
             status = "Can't delete the last remaining segment.";
     };
     auto do_save = [&] {
         try {
-            std::string p = model.save();
+            std::string p = model->save();
             status =
                 "Saved " + std::filesystem::path(p).filename().string();
         } catch (const std::exception &e) {
@@ -327,7 +332,11 @@ int main(int argc, char **argv) {
     std::future<std::string> export_future;
     std::string pending_sep_dir;  // separate export awaiting the
     std::vector<std::string> pending_overwrites;  // overwrite confirmation
-    int pending_dialog = 0;  // 1 = merged, 2 = separate; run between frames
+    // Native dialogs are deferred and run between frames, never inside
+    // NewFrame/Render (they block the loop).
+    enum class Dialog { None, ExportMerged, ExportSeparate, Open };
+    Dialog pending_dialog = Dialog::None;
+    std::string pending_open_path;  // chosen file awaiting dirty-discard OK
 
     auto start_export = [&](bool merged, std::string target) {
         export_cancel = false;
@@ -350,7 +359,7 @@ int main(int argc, char **argv) {
         export_future = std::async(
             std::launch::async,
             [merged, target = std::move(target), progress,
-             source = model.source, segs = model.segments, vinfo, kfs,
+             source = model->source, segs = model->segments, vinfo, kfs,
              &export_cancel]() -> std::string {
                 try {
                     if (merged) {
@@ -374,13 +383,13 @@ int main(int argc, char **argv) {
     };
 
     auto export_request = [&](bool merged) {
-        if (export_future.valid())
-            return;  // one export at a time
+        if (!model || export_future.valid())
+            return;  // nothing to export / one export at a time
         if (!nfd_ok) {
             status = "File dialogs unavailable (NFD failed to initialize).";
             return;
         }
-        std::filesystem::path src(model.source);
+        std::filesystem::path src(model->source);
         std::string src_dir = src.parent_path().string();
         // A bare relative source has an empty parent; NFD only skips the
         // location hint on null, an empty string goes over dbus as-is.
@@ -401,7 +410,7 @@ int main(int argc, char **argv) {
                     target += src.extension().string();
                 // The render runs ffmpeg with -y; the source must never be
                 // a target or it is destroyed.
-                if (std::filesystem::equivalent(target, model.source, ec)) {
+                if (std::filesystem::equivalent(target, model->source, ec)) {
                     status = "Refusing to overwrite the source file.";
                     return;
                 }
@@ -420,9 +429,9 @@ int main(int argc, char **argv) {
                 // of them is the source itself (a source named *_NNN).
                 std::vector<std::string> existing;
                 for (const std::string &p : cutter::separate_output_paths(
-                         model.source,
-                         static_cast<int>(model.segments.size()), dir)) {
-                    if (std::filesystem::equivalent(p, model.source, ec)) {
+                         model->source,
+                         static_cast<int>(model->segments.size()), dir)) {
+                    if (std::filesystem::equivalent(p, model->source, ec)) {
                         status = "Refusing to overwrite the source file.";
                         return;
                     }
@@ -442,6 +451,101 @@ int main(int argc, char **argv) {
         }
     };
 
+    // --- load: scan on a worker, swap the state in on success -----------
+    // Nothing about the currently loaded source is touched until the scan
+    // succeeds; a failed or cancelled load leaves it fully intact.
+    auto begin_load = [&](std::string p) {
+        loading_path = std::move(p);
+        loading_name =
+            std::filesystem::path(loading_path).filename().string();
+        load_cancel = false;
+        load_future = std::async(std::launch::async,
+                                 [src = loading_path, &load_cancel] {
+                                     return scan_source(src, &load_cancel);
+                                 });
+    };
+
+    auto finish_load = [&](LoadResult res) {
+        if (res.cancelled) {
+            status = "Load cancelled.";
+            return;
+        }
+        if (!res.error.empty()) {
+            if (smoke)
+                die(res.error.c_str());  // smoke must fail, not limp
+            std::fprintf(stderr, "trimmer: %s\n", res.error.c_str());
+            status = "Load failed: " + res.error;
+            return;
+        }
+        vinfo = res.vinfo;
+        kfs = std::move(res.kfs);
+        model.emplace(loading_path, vinfo.fps, vinfo.total_frames);
+        try {
+            model->load_sidecar();
+        } catch (const std::exception &e) {
+            std::fprintf(stderr, "trimmer: %s (ignoring sidecar)\n",
+                         e.what());
+            status = e.what();
+        }
+        if (vinfo.vfr)
+            std::fprintf(stderr, "trimmer: warning: %s\n", VFR_WARNING);
+        base_name = loading_name;
+        title_dirty = -1;       // window title picks up the new name
+        timeline = Timeline();  // fresh view for the new source
+        const char *cmd[] = {"loadfile", model->source.c_str(), nullptr};
+        check_mpv(mpv_command(mpv, cmd), "loadfile");
+        // Only now retire the previous source's waveform and start the new
+        // extraction (the wait is short: that extraction has usually long
+        // finished, and the cancel SIGTERMs it otherwise).
+        peaks_cancel = true;
+        if (peaks_future.valid())
+            peaks_future.wait();
+        peaks_cancel = false;
+        peaks.reset();
+        peaks_future = std::async(
+            std::launch::async,
+            [src = model->source,
+             &peaks_cancel]() -> std::optional<waveform::Peaks> {
+                try {
+                    return waveform::get(src, &peaks_cancel);
+                } catch (const std::exception &e) {
+                    std::fprintf(stderr, "trimmer: waveform: %s\n",
+                                 e.what());
+                    return std::nullopt;
+                }
+            });
+    };
+
+    auto open_request = [&] {
+        if (load_future.valid() || export_future.valid())
+            return;
+        if (!nfd_ok) {
+            status = "File dialogs unavailable (NFD failed to initialize).";
+            return;
+        }
+        nfdchar_t *out = nullptr;
+        nfdresult_t r = NFD_OpenDialog(&out, nullptr, 0, nullptr);
+        if (r == NFD_OKAY) {
+            std::string p(out);
+            NFD_FreePath(out);
+            if (model && model->dirty)
+                pending_open_path = std::move(p);  // confirm discard first
+            else
+                begin_load(std::move(p));
+        } else if (r == NFD_ERROR) {
+            status = std::string("File dialog failed: ") + NFD_GetError();
+        } else if (!model) {
+            status = NO_FILE_HINT;
+        }
+    };
+
+    if (path)
+        begin_load(path);
+    else if (nfd_ok)
+        pending_dialog = Dialog::Open;  // dialog right after the first frame
+    else
+        die("usage: trimmer VIDEO [--smoke] (no file dialog available)");
+
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
         for (;;) {
@@ -460,10 +564,11 @@ int main(int argc, char **argv) {
                 std::future_status::ready)
             peaks = peaks_future.get();
 
-        if (title_dirty != static_cast<int>(model.dirty)) {
-            title_dirty = model.dirty;
-            std::string t = std::string(model.dirty ? "*" : "") + base_name +
-                            " - trimmer";
+        const int dirty_now = model && model->dirty;
+        if (title_dirty != dirty_now) {
+            title_dirty = dirty_now;
+            std::string t = dirty_now ? "*" : "";
+            t += base_name.empty() ? "trimmer" : base_name + " - trimmer";
             glfwSetWindowTitle(win, t.c_str());
         }
 
@@ -473,23 +578,27 @@ int main(int argc, char **argv) {
         int paused = 0, seeking = 0;
         mpv_get_property(mpv, "pause", MPV_FORMAT_FLAG, &paused);
         mpv_get_property(mpv, "seeking", MPV_FORMAT_FLAG, &seeking);
+        const double duration =
+            model ? model->total_frames / model->fps : 0.0;
         // Keyed to the playhead as drawn (the seek target while one is in
         // flight), not raw time-pos, so edits land on the frame shown.
-        const int cur_frame = std::clamp(
-            static_cast<int>(
-                std::lround(timeline.display_time(time_pos) * vinfo.fps)),
-            0, vinfo.total_frames - 1);
+        const int cur_frame =
+            model ? std::clamp(static_cast<int>(std::lround(
+                                   timeline.display_time(time_pos) *
+                                   vinfo.fps)),
+                               0, vinfo.total_frames - 1)
+                  : 0;
 
         // Skip-gaps preview: while playing, hop over discarded ranges.
         // Reactive, checked against the live model every frame, so edits
         // made during playback take effect immediately. A frame or two of
         // gap can flash by before the seek lands; fine for a preview.
         // Reverse shuttle hops backwards; out of kept material pauses.
-        if (skip_gaps && !paused && !seeking &&
-            !model.segment_at(cur_frame)) {
-            std::optional<int> target = shuttle_dir < 0
-                                            ? model.prev_kept_frame(cur_frame)
-                                            : model.next_kept_frame(cur_frame);
+        if (model && skip_gaps && !paused && !seeking &&
+            !model->segment_at(cur_frame)) {
+            std::optional<int> target =
+                shuttle_dir < 0 ? model->prev_kept_frame(cur_frame)
+                                : model->next_kept_frame(cur_frame);
             if (target)
                 seek_frame(*target);
             else
@@ -504,26 +613,33 @@ int main(int argc, char **argv) {
 
         // Modals block mouse input on the rest of the window by themselves,
         // but our key handling reads ImGui IO directly, so gate it too.
-        const bool modal_up =
-            export_future.valid() || !pending_sep_dir.empty();
-        if (!io.WantTextInput && !modal_up) {
+        const bool modal_up = export_future.valid() ||
+                              !pending_sep_dir.empty() ||
+                              load_future.valid() ||
+                              !pending_open_path.empty();
+        // Ctrl+O works with or without a loaded file.
+        if (!io.WantTextInput && !modal_up && io.KeyCtrl &&
+            ImGui::IsKeyPressed(ImGuiKey_O, false))
+            pending_dialog = Dialog::Open;
+        if (!io.WantTextInput && !modal_up && model) {
             const bool ctrl = io.KeyCtrl, shift = io.KeyShift;
             // Each key is checked independently, not an else-chain: two
             // keys landing in the same UI frame (easy during a seek stall)
             // must both fire, not drop the later one.
             if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false) && !shift) {
-                if (!model.undo())
+                if (!model->undo())
                     status = "Nothing to undo.";
             }
             if (ctrl && ((ImGui::IsKeyPressed(ImGuiKey_Z, false) && shift) ||
                          ImGui::IsKeyPressed(ImGuiKey_Y, false))) {
-                if (!model.redo())
+                if (!model->redo())
                     status = "Nothing to redo.";
             }
             if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
                 do_save();
             if (ctrl && ImGui::IsKeyPressed(ImGuiKey_E, false))
-                pending_dialog = shift ? 2 : 1;  // Ctrl+E merged, +Shift sep.
+                pending_dialog = shift ? Dialog::ExportSeparate
+                                       : Dialog::ExportMerged;
             if (!ctrl) {
                 if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
                     reset_shuttle();
@@ -626,6 +742,7 @@ int main(int argc, char **argv) {
 
         ImGui::SetCursorPosY(ImGui::GetWindowHeight() - tl_h -
                              style.WindowPadding.y);
+        ImGui::BeginDisabled(!model);
         if (ImGui::Button("Cut"))
             do_split(cur_frame);
         ImGui::SetItemTooltip("Razor split at the playhead (S)");
@@ -656,16 +773,21 @@ int main(int argc, char **argv) {
         if (ImGui::Button("Save"))
             do_save();
         ImGui::SetItemTooltip("Save the project sidecar (Ctrl+S)");
+        ImGui::EndDisabled();
         // Persistent VFR indicator: the status string is transient (any
         // action feedback overwrites it), and drifting cuts deserve a
         // notice that survives the session.
-        if (vinfo.vfr) {
+        if (model && vinfo.vfr) {
             ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.2f, 1.0f), "[VFR]");
             ImGui::SetItemTooltip("%s", VFR_WARNING);
             ImGui::SameLine();
         }
         ImGui::TextUnformatted(status.c_str());
-        timeline.draw(model, mpv, kfs, peaks ? &*peaks : nullptr, time_pos);
+        if (model)
+            timeline.draw(*model, mpv, kfs, peaks ? &*peaks : nullptr,
+                          time_pos);
+        else if (!load_future.valid())
+            ImGui::TextDisabled("%s", NO_FILE_HINT);
 
         // Export progress modal; polls the worker's future and progress.
         if (export_future.valid()) {
@@ -696,6 +818,50 @@ int main(int argc, char **argv) {
                 if (export_future.wait_for(std::chrono::seconds(0)) ==
                     std::future_status::ready) {
                     status = export_future.get();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+        }
+
+        // Loading modal: shows the scan, allows cancelling it, and swaps
+        // the loaded state in when the worker finishes.
+        if (load_future.valid()) {
+            if (!ImGui::IsPopupOpen("Loading"))
+                ImGui::OpenPopup("Loading");
+            if (ImGui::BeginPopupModal("Loading", nullptr,
+                                       ImGuiWindowFlags_AlwaysAutoResize)) {
+                ImGui::Text("Loading %s", loading_name.c_str());
+                ImGui::TextDisabled(
+                    "Probing streams, keyframes and GOP structure...");
+                ImGui::BeginDisabled(load_cancel);
+                if (ImGui::Button("Cancel"))
+                    load_cancel = true;
+                ImGui::EndDisabled();
+                if (load_future.wait_for(std::chrono::seconds(0)) ==
+                    std::future_status::ready) {
+                    finish_load(load_future.get());
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+        }
+
+        // Unsaved edits guard before loading another file over them.
+        if (!pending_open_path.empty()) {
+            if (!ImGui::IsPopupOpen("Discard changes?"))
+                ImGui::OpenPopup("Discard changes?");
+            if (ImGui::BeginPopupModal("Discard changes?", nullptr,
+                                       ImGuiWindowFlags_AlwaysAutoResize)) {
+                ImGui::Text("%s has unsaved edits.", base_name.c_str());
+                if (ImGui::Button("Discard and open")) {
+                    begin_load(std::move(pending_open_path));
+                    pending_open_path.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel")) {
+                    pending_open_path.clear();
                     ImGui::CloseCurrentPopup();
                 }
                 ImGui::EndPopup();
@@ -740,13 +906,27 @@ int main(int argc, char **argv) {
         // The native dialog blocks this loop; run it between frames (never
         // inside NewFrame/Render) and pause playback so mpv doesn't run on
         // behind it.
-        if (pending_dialog) {
+        if (pending_dialog != Dialog::None) {
             set_paused(true);
-            export_request(pending_dialog == 1);
-            pending_dialog = 0;
+            switch (pending_dialog) {
+            case Dialog::ExportMerged:
+                export_request(true);
+                break;
+            case Dialog::ExportSeparate:
+                export_request(false);
+                break;
+            case Dialog::Open:
+                open_request();
+                break;
+            case Dialog::None:
+                break;
+            }
+            pending_dialog = Dialog::None;
         }
 
-        if (smoke && ++frames >= 180)
+        // The frame budget starts once the file is in; counting scan-time
+        // frames would end smoke before playback on a slow machine.
+        if (smoke && model && ++frames >= 180)
             break;
     }
     // Stop still-running background work (their ffmpeg children would
@@ -755,8 +935,11 @@ int main(int argc, char **argv) {
     // headless while ffmpeg observes the cancel.
     peaks_cancel = true;
     export_cancel = true;
+    load_cancel = true;
     if (export_future.valid())
         export_future.wait();
+    if (load_future.valid())
+        load_future.wait();
 
     if (smoke) {
         double mpv_duration = 0.0;
@@ -766,7 +949,7 @@ int main(int argc, char **argv) {
             " duration=%.3f time-pos=%.3f scale=%.2f segments=%zu kfs=%zu "
             "peaks=%zu\n",
             frames, dw, dh, mpv_duration, time_pos, g_scale.load(),
-            model.segments.size(), kfs.size(),
+            model ? model->segments.size() : size_t{0}, kfs.size(),
             peaks ? peaks->mins.size() : 0);
     }
 

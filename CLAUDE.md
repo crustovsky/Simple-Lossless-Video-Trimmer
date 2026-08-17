@@ -255,8 +255,17 @@ copy-splice). Known limitation: cancelling a separate export leaves
 already-written files mixed with stale ones from a previous run (no
 temp-name + rename scheme yet).
 
-**Remaining**, in rough order: async load + Ctrl+O (probe/keyframe/GOP
-scan on a worker behind a cancellable modal; start without a CLI path;
-open a new source at runtime), then packaging/CI (Linux binary + AUR,
-Windows CreateProcess subprocess + mtime-ns stat + static ffmpeg/libmpv,
-GitHub Actions), plus small polish (app icon + .desktop, README).
+**Async load + Ctrl+O are in** (`main.cpp`): the probe + keyframe + GOP
+scan runs on a worker (`scan_source`) behind a cancellable "Loading"
+modal (cancel plumbed through `cutter::keyframes`/`is_open_gop`, which
+throw `LoadCancelled`); the window opens immediately. The app starts
+without a CLI path (an open dialog appears), and Ctrl+O opens another
+file at runtime: the loaded state (Model, VideoInfo, keyframes, peaks,
+timeline view, window title) swaps in only on a successful scan, with a
+"Discard changes?" modal guarding unsaved edits. All UI is gated on a
+loaded model (`std::optional<Model>`); toolbar disabled and keys inert
+before the first load.
+
+**Remaining**: packaging/CI (Linux binary + AUR, Windows CreateProcess
+subprocess + mtime-ns stat + static ffmpeg/libmpv, GitHub Actions),
+plus small polish (app icon + .desktop, README).

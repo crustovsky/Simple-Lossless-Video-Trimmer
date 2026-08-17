@@ -52,18 +52,29 @@ public:
     ExportCancelled() : std::runtime_error("export cancelled") {}
 };
 
+// Thrown when a load-time scan is aborted via its cancel flag.
+class LoadCancelled : public std::runtime_error {
+public:
+    LoadCancelled() : std::runtime_error("load cancelled") {}
+};
+
 using Progress =
     std::function<void(int done, int total, const std::string &label)>;
 
 // Read fps, frame count, duration, codecs, colour and rotation. Colour and
 // rotation matter for export: re-encoded head/tail parts must be tagged
 // like the source (and not be silently downconverted or auto-rotated), or
-// the spliced result shifts colour and flips orientation.
-VideoInfo probe(const std::string &source);
+// the spliced result shifts colour and flips orientation. `cancel` as in
+// keyframes() (relevant when the source hangs, e.g. a dead mount).
+VideoInfo probe(const std::string &source,
+                const std::atomic<bool> *cancel = nullptr);
 
 // Sorted keyframe (I-frame) presentation timestamps, in seconds. Reads
-// packet flags rather than decoding, so it is fast even on long files.
-std::vector<double> keyframes(const std::string &source);
+// packet flags rather than decoding, but still touches every packet, so
+// it takes seconds on hour-long files; run it off the UI thread and pass
+// `cancel` (throws LoadCancelled when it fires).
+std::vector<double> keyframes(const std::string &source,
+                              const std::atomic<bool> *cancel = nullptr);
 
 // Split a kept [in, out) range into copy/reencode parts. Stream-copy the
 // run between the first keyframe at-or-after `in` and the last keyframe
@@ -81,7 +92,8 @@ void assert_supported(const VideoInfo &info);
 // The caller stores the result in VideoInfo.open_gop at load time; the
 // scan decodes ~12s of headers, too slow to re-run on every export. For
 // open-GOP sources the export re-encodes whole segments instead.
-bool is_open_gop(const std::string &source, const std::string &vcodec);
+bool is_open_gop(const std::string &source, const std::string &vcodec,
+                 const std::atomic<bool> *cancel = nullptr);
 
 // The paths export_separate will write: <basename>_NNN<ext> in out_dir.
 // Exposed so the UI can warn about existing files before starting.
