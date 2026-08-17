@@ -275,11 +275,22 @@ hints (guarded, so builds against GLFW 3.3 simply skip them) so the
 desktop icon resolves from the installed entry on Wayland/X11.
 `packaging/PKGBUILD` (AUR, for when the repo goes public; sha256
 pinned on release) was validated with a local makepkg run.
-`.github/workflows/ci.yml` builds + tests on ubuntu-24.04;
-`release.yml` (v* tags + workflow_dispatch) packages a
-`trimmer-<ver>-linux-x86_64.tar.gz` (glibc floor 2.39). Both verified
-green on real runs; the CI artifact runs on Arch (sonames resolve,
---smoke passes).
+`.github/workflows/ci.yml` builds + tests on ubuntu-24.04 against
+system shared libs (matches the AUR build). `release.yml` (v* tags +
+workflow_dispatch; dispatch runs only upload an artifact, a GitHub
+Release appears on tag) ships a **plain static tarball** (user's
+explicit choice over AppImage): `packaging/build-static-deps.sh`
+builds pinned static glfw/epoxy/ffmpeg-libs/libass/libplacebo/libmpv
+(ffmpeg with `--disable-autodetect` so the feature set never depends
+on the build machine; mpv without x11/wayland/vulkan, the app renders
+via the render API; audio alsa-only), `-DTRIMMER_STATIC_DEPS=ON` links
+them via pkg-config --static, and BtbN static ffmpeg/ffprobe exes sit
+next to the binary (next-to-exe lookup). Verified: CI green (deps
+cached by script hash), artifact runs on Arch, 33 MB binary, only
+desktop-base dynamic deps, decoy-PATH test proved bundled ffmpeg wins.
+Gotcha for tests: GLFW/libdecor pulls GTK in-process on Wayland, so
+running with a broken PATH crashes in gdk-pixbuf's bwrap sandbox
+before the app even starts; that's the desktop, not the app.
 
 **Remaining**: the Windows port (parked on the `windows-port` branch
 as a WIP commit with known review findings to fix; plus a UTF-8
