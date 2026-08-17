@@ -172,6 +172,16 @@ int main(int argc, char **argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+    // The desktop icon resolves by app id (installed trimmer.desktop +
+    // hicolor icon); Wayland compositors ignore window-set icons entirely.
+    // The hints exist since GLFW 3.4, so guard for older build machines.
+#ifdef GLFW_WAYLAND_APP_ID
+    glfwWindowHintString(GLFW_WAYLAND_APP_ID, "trimmer");
+#endif
+#ifdef GLFW_X11_CLASS_NAME
+    glfwWindowHintString(GLFW_X11_CLASS_NAME, "trimmer");
+    glfwWindowHintString(GLFW_X11_INSTANCE_NAME, "trimmer");
+#endif
     GLFWwindow *win = glfwCreateWindow(1280, 800, "trimmer", nullptr,
                                        nullptr);
     if (!win)

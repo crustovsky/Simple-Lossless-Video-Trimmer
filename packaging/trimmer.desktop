@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Simple Lossless Video Trimmer
+Comment=Cut a recording on a timeline and export losslessly where possible
+Exec=trimmer %f
+Icon=trimmer
+Terminal=false
+Categories=AudioVideo;Video;
+MimeType=video/mp4;video/quicktime;video/x-matroska;video/webm;video/mpeg;
+StartupWMClass=trimmer

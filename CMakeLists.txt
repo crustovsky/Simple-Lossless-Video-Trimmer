@@ -1,9 +1,13 @@
 cmake_minimum_required(VERSION 3.25)
-project(trimmer LANGUAGES CXX)
+project(trimmer VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
 
 include(FetchContent)
 
@@ -78,6 +82,16 @@ target_link_libraries(trimmer PRIVATE trimmer_core imgui nfd PkgConfig::mpv
                       PkgConfig::epoxy)
 target_compile_definitions(trimmer PRIVATE GLFW_INCLUDE_NONE)
 target_compile_options(trimmer PRIVATE -Wall -Wextra)
+
+include(GNUInstallDirs)
+install(TARGETS trimmer RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES packaging/trimmer.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+foreach(size 16 32 48 64 128 256)
+  install(FILES packaging/icons/trimmer-${size}.png
+          DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps
+          RENAME trimmer.png)
+endforeach()
 
 enable_testing()
 add_executable(trimmer_tests
