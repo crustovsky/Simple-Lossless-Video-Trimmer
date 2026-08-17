@@ -14,8 +14,10 @@
 #include <cstring>
 #include <filesystem>
 #include <future>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <epoxy/gl.h>
 #include <GLFW/glfw3.h>
@@ -26,6 +28,8 @@
 
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
+
+#include <nfd.h>
 
 #include "cutter.h"
 #include "model.h"
@@ -109,13 +113,16 @@ int main(int argc, char **argv) {
     if (!path)
         die("usage: trimmer VIDEO [--smoke]");
 
-    // Probe + keyframe scan up front (still synchronous; the async modal
-    // comes with the export/load step).
+    // Probe + keyframe scan + GOP scan up front (still synchronous; the
+    // async modal comes with the load step). The GOP scan must run at
+    // load: an open-GOP source silently copy-splices into a broken export
+    // otherwise.
     cutter::VideoInfo vinfo;
     std::vector<double> kfs;
     try {
         vinfo = cutter::probe(path);
         kfs = cutter::keyframes(path);
+        vinfo.open_gop = cutter::is_open_gop(path, vinfo.vcodec);
     } catch (const std::exception &e) {
         die(e.what());
     }
@@ -178,6 +185,14 @@ int main(int argc, char **argv) {
         win, [](GLFWwindow *, float nsx, float) { g_scale = nsx; });
     ImGui_ImplGlfw_InitForOpenGL(win, true);
     ImGui_ImplOpenGL3_Init("#version 330");
+
+    // On failure (no session dbus / portal) the dialogs and NFD_Quit must
+    // be skipped entirely: the portal backend dereferences its connection.
+    const bool nfd_ok = NFD_Init() == NFD_OKAY;
+    if (!nfd_ok)
+        std::fprintf(stderr,
+                     "trimmer: NFD_Init: %s (export dialogs unavailable)\n",
+                     NFD_GetError());
 
     mpv_handle *mpv = mpv_create();
     if (!mpv)
@@ -302,6 +317,131 @@ int main(int argc, char **argv) {
         status = skip_gaps ? "Skip gaps: on" : "Skip gaps: off";
     };
 
+    // --- export: dialog on the UI thread, render on a worker ------------
+    // Progress lands in atomics (label under a mutex); the modal below
+    // polls them and the future. One export at a time.
+    std::atomic<bool> export_cancel{false};
+    std::atomic<int> export_done{0}, export_total{0};
+    std::mutex export_label_mu;
+    std::string export_label;
+    std::future<std::string> export_future;
+    std::string pending_sep_dir;  // separate export awaiting the
+    std::vector<std::string> pending_overwrites;  // overwrite confirmation
+    int pending_dialog = 0;  // 1 = merged, 2 = separate; run between frames
+
+    auto start_export = [&](bool merged, std::string target) {
+        export_cancel = false;
+        export_done = 0;
+        export_total = 0;
+        {
+            std::lock_guard<std::mutex> lk(export_label_mu);
+            export_label = "Preparing...";
+        }
+        cutter::Progress progress = [&](int done, int total,
+                                        const std::string &label) {
+            export_done = done;
+            export_total = total;
+            std::lock_guard<std::mutex> lk(export_label_mu);
+            export_label = label;
+        };
+        // Everything crossing the thread boundary is copied except the
+        // cancel flag and (inside `progress`) the progress atomics/label,
+        // which the explicit wait before teardown keeps alive.
+        export_future = std::async(
+            std::launch::async,
+            [merged, target = std::move(target), progress,
+             source = model.source, segs = model.segments, vinfo, kfs,
+             &export_cancel]() -> std::string {
+                try {
+                    if (merged) {
+                        std::string out = cutter::export_merged(
+                            source, segs, vinfo, kfs, target, progress,
+                            &export_cancel);
+                        return "Exported " +
+                               std::filesystem::path(out).filename().string();
+                    }
+                    std::vector<std::string> outs = cutter::export_separate(
+                        source, segs, vinfo, kfs, target, progress,
+                        &export_cancel);
+                    return "Exported " + std::to_string(outs.size()) +
+                           " segment file(s).";
+                } catch (const cutter::ExportCancelled &) {
+                    return std::string("Export cancelled.");
+                } catch (const std::exception &e) {
+                    return "Export failed: " + std::string(e.what());
+                }
+            });
+    };
+
+    auto export_request = [&](bool merged) {
+        if (export_future.valid())
+            return;  // one export at a time
+        if (!nfd_ok) {
+            status = "File dialogs unavailable (NFD failed to initialize).";
+            return;
+        }
+        std::filesystem::path src(model.source);
+        std::string src_dir = src.parent_path().string();
+        // A bare relative source has an empty parent; NFD only skips the
+        // location hint on null, an empty string goes over dbus as-is.
+        const char *def_dir = src_dir.empty() ? nullptr : src_dir.c_str();
+        std::error_code ec;
+        if (merged) {
+            std::string suggested =
+                src.stem().string() + "_trimmed" + src.extension().string();
+            nfdchar_t *out = nullptr;
+            nfdresult_t r =
+                NFD_SaveDialog(&out, nullptr, 0, def_dir, suggested.c_str());
+            if (r == NFD_OKAY) {
+                std::string target(out);
+                NFD_FreePath(out);
+                // ffmpeg picks the muxer from the extension at the very
+                // end of the render; a bare name would waste the whole run.
+                if (!std::filesystem::path(target).has_extension())
+                    target += src.extension().string();
+                // The render runs ffmpeg with -y; the source must never be
+                // a target or it is destroyed.
+                if (std::filesystem::equivalent(target, model.source, ec)) {
+                    status = "Refusing to overwrite the source file.";
+                    return;
+                }
+                start_export(true, std::move(target));
+            } else if (r == NFD_ERROR) {
+                status = std::string("File dialog failed: ") + NFD_GetError();
+            }
+        } else {
+            nfdchar_t *out = nullptr;
+            nfdresult_t r = NFD_PickFolder(&out, def_dir);
+            if (r == NFD_OKAY) {
+                std::string dir(out);
+                NFD_FreePath(out);
+                // The save dialog confirms overwrites for the merged file;
+                // do the same for the per-segment names, and refuse if one
+                // of them is the source itself (a source named *_NNN).
+                std::vector<std::string> existing;
+                for (const std::string &p : cutter::separate_output_paths(
+                         model.source,
+                         static_cast<int>(model.segments.size()), dir)) {
+                    if (std::filesystem::equivalent(p, model.source, ec)) {
+                        status = "Refusing to overwrite the source file.";
+                        return;
+                    }
+                    if (std::filesystem::exists(p, ec))
+                        existing.push_back(
+                            std::filesystem::path(p).filename().string());
+                }
+                if (existing.empty()) {
+                    start_export(false, std::move(dir));
+                } else {
+                    pending_sep_dir = std::move(dir);
+                    pending_overwrites = std::move(existing);
+                }
+            } else if (r == NFD_ERROR) {
+                status = std::string("File dialog failed: ") + NFD_GetError();
+            }
+        }
+    };
+
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
         for (;;) {
@@ -362,7 +502,11 @@ int main(int argc, char **argv) {
         ImGuiStyle &style = ImGui::GetStyle();
         style.FontScaleDpi = g_scale;
 
-        if (!io.WantTextInput) {
+        // Modals block mouse input on the rest of the window by themselves,
+        // but our key handling reads ImGui IO directly, so gate it too.
+        const bool modal_up =
+            export_future.valid() || !pending_sep_dir.empty();
+        if (!io.WantTextInput && !modal_up) {
             const bool ctrl = io.KeyCtrl, shift = io.KeyShift;
             // Each key is checked independently, not an else-chain: two
             // keys landing in the same UI frame (easy during a seek stall)
@@ -378,6 +522,8 @@ int main(int argc, char **argv) {
             }
             if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
                 do_save();
+            if (ctrl && ImGui::IsKeyPressed(ImGuiKey_E, false))
+                pending_dialog = shift ? 2 : 1;  // Ctrl+E merged, +Shift sep.
             if (!ctrl) {
                 if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
                     reset_shuttle();
@@ -520,6 +666,66 @@ int main(int argc, char **argv) {
         }
         ImGui::TextUnformatted(status.c_str());
         timeline.draw(model, mpv, kfs, peaks ? &*peaks : nullptr, time_pos);
+
+        // Export progress modal; polls the worker's future and progress.
+        if (export_future.valid()) {
+            if (!ImGui::IsPopupOpen("Exporting"))
+                ImGui::OpenPopup("Exporting");
+            if (ImGui::BeginPopupModal("Exporting", nullptr,
+                                       ImGuiWindowFlags_AlwaysAutoResize)) {
+                std::string label;
+                {
+                    std::lock_guard<std::mutex> lk(export_label_mu);
+                    label = export_label;
+                }
+                int done = export_done, total = export_total;
+                ImGui::TextUnformatted(label.c_str());
+                char overlay[64];
+                if (total > 0)
+                    std::snprintf(overlay, sizeof overlay, "%d / %d frames",
+                                  done, total);
+                else
+                    std::snprintf(overlay, sizeof overlay, "...");
+                ImGui::ProgressBar(
+                    total > 0 ? static_cast<float>(done) / total : 0.0f,
+                    ImVec2(ImGui::GetFontSize() * 24.0f, 0.0f), overlay);
+                ImGui::BeginDisabled(export_cancel);
+                if (ImGui::Button("Cancel"))
+                    export_cancel = true;  // terminates ffmpeg in flight
+                ImGui::EndDisabled();
+                if (export_future.wait_for(std::chrono::seconds(0)) ==
+                    std::future_status::ready) {
+                    status = export_future.get();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+        }
+
+        // Overwrite confirmation for the per-segment export names.
+        if (!pending_sep_dir.empty()) {
+            if (!ImGui::IsPopupOpen("Overwrite files?"))
+                ImGui::OpenPopup("Overwrite files?");
+            if (ImGui::BeginPopupModal("Overwrite files?", nullptr,
+                                       ImGuiWindowFlags_AlwaysAutoResize)) {
+                ImGui::TextUnformatted("This will overwrite:");
+                for (const std::string &name : pending_overwrites)
+                    ImGui::BulletText("%s", name.c_str());
+                if (ImGui::Button("Overwrite")) {
+                    start_export(false, std::move(pending_sep_dir));
+                    pending_sep_dir.clear();
+                    pending_overwrites.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel")) {
+                    pending_sep_dir.clear();
+                    pending_overwrites.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+        }
         ImGui::End();
 
         ImGui::Render();
@@ -531,12 +737,26 @@ int main(int argc, char **argv) {
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(win);
 
+        // The native dialog blocks this loop; run it between frames (never
+        // inside NewFrame/Render) and pause playback so mpv doesn't run on
+        // behind it.
+        if (pending_dialog) {
+            set_paused(true);
+            export_request(pending_dialog == 1);
+            pending_dialog = 0;
+        }
+
         if (smoke && ++frames >= 180)
             break;
     }
-    // Stop a still-running peak extraction (its ffmpeg child would
-    // otherwise keep the process alive long after the window is gone).
+    // Stop still-running background work (their ffmpeg children would
+    // otherwise keep the process alive long after the window is gone), and
+    // join the export worker before teardown so the process doesn't linger
+    // headless while ffmpeg observes the cancel.
     peaks_cancel = true;
+    export_cancel = true;
+    if (export_future.valid())
+        export_future.wait();
 
     if (smoke) {
         double mpv_duration = 0.0;
@@ -553,6 +773,8 @@ int main(int argc, char **argv) {
     mpv_render_context_free(rctx);
     mpv_terminate_destroy(mpv);
     vfbo.destroy();
+    if (nfd_ok)
+        NFD_Quit();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();

@@ -23,7 +23,17 @@ FetchContent_Declare(
   GIT_TAG v3.7.1
   GIT_SHALLOW ON
 )
-FetchContent_MakeAvailable(imgui json catch2)
+FetchContent_Declare(
+  nfd
+  GIT_REPOSITORY https://github.com/btzy/nativefiledialog-extended.git
+  GIT_TAG v1.2.1
+  GIT_SHALLOW ON
+)
+# Portal-backed dialogs on Linux (xdg-desktop-portal over dbus), no GTK
+# link; on Windows/macOS NFD uses the native APIs regardless.
+set(NFD_PORTAL ON CACHE BOOL "" FORCE)
+set(NFD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(imgui json catch2 nfd)
 
 # Dear ImGui ships no CMakeLists; build it plus the glfw+opengl3 backends.
 add_library(imgui STATIC
@@ -64,7 +74,7 @@ add_executable(trimmer
   src/main.cpp
   src/timeline.cpp
 )
-target_link_libraries(trimmer PRIVATE trimmer_core imgui PkgConfig::mpv
+target_link_libraries(trimmer PRIVATE trimmer_core imgui nfd PkgConfig::mpv
                       PkgConfig::epoxy)
 target_compile_definitions(trimmer PRIVATE GLFW_INCLUDE_NONE)
 target_compile_options(trimmer PRIVATE -Wall -Wextra)

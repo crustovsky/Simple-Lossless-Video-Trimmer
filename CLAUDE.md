@@ -233,6 +233,30 @@ Ctrl+S save, G skip-gaps (reactive per-frame check against the live
 model, gated on mpv not already seeking), +/-/\ zoom. A one-line
 status strip above the timeline surfaces rejects and saves.
 
-**Remaining**, in rough order: per-segment toolbar + open/save/export
-chrome (nativefiledialog-extended), export with progress modal on a
-worker thread, async load, then packaging/CI.
+**Toolbar + chrome are in** (`main.cpp`): Cut / Set In / Set Out /
+Cancel Segment / Delete Segment / Skip Gaps / Save buttons sharing the
+keyboard's action lambdas, tooltips with shortcuts, window-title dirty
+marker, persistent [VFR] indicator, minimum window size.
+
+**Export is in** (`main.cpp` + nativefiledialog-extended v1.2.1 via
+FetchContent, portal-backed on Linux, `NFD_PORTAL=ON`): Ctrl+E merged
+(save dialog, suggested `<stem>_trimmed<ext>`, extension appended if
+missing), Ctrl+Shift+E separate (folder picker + overwrite-confirmation
+modal). The render runs on a worker thread through the cancellable
+cutter API; a progress modal shows frames done / part label and Cancel
+terminates ffmpeg in flight. Hardening from review: targets equivalent
+to the source are refused (the render uses `-y`; picking the source in
+the dialog would destroy it), NFD init failure disables dialogs and
+skips NFD_Quit (the portal backend derefs its connection), dialogs run
+between frames with playback paused (never inside NewFrame/Render),
+gestures end when a modal opens, closing the window cancels and joins
+the worker, the GOP scan runs at load (open-GOP sources must not
+copy-splice). Known limitation: cancelling a separate export leaves
+already-written files mixed with stale ones from a previous run (no
+temp-name + rename scheme yet).
+
+**Remaining**, in rough order: async load + Ctrl+O (probe/keyframe/GOP
+scan on a worker behind a cancellable modal; start without a CLI path;
+open a new source at runtime), then packaging/CI (Linux binary + AUR,
+Windows CreateProcess subprocess + mtime-ns stat + static ffmpeg/libmpv,
+GitHub Actions), plus small polish (app icon + .desktop, README).

@@ -107,6 +107,12 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
         span = end_ - start_;
     }
 
+    // A popup/modal opening mid-gesture must end the gesture: the scrub
+    // and edge-drag continuation below read raw mouse state, which a modal
+    // does not block, so without this they keep editing behind it.
+    const bool blocked = ImGui::IsPopupOpen(
+        "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+
     // ---- ruler strip: scrubbing --------------------------------------
     // One exact seek on press (show the clicked frame immediately), fast
     // keyframe seeks once an actual drag starts, exact re-land on release.
@@ -116,7 +122,7 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
         mpv_seek(mpv, t, "absolute+exact");
         set_pending(t);
     }
-    if (ImGui::IsItemActive()) {
+    if (ImGui::IsItemActive() && !blocked) {
         double t = mouse_t();
         drag_t_ = t;
         if (!scrubbing_ &&
@@ -198,7 +204,7 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
         last_park_ = -1;
     }
     if (edge_seg_ >= 0) {
-        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || blocked) {
             // Release: guarantee the final boundary frame is shown even if
             // the in-flight gate below swallowed the last park.
             if (park_target_ >= 0 && park_target_ != last_park_) {
