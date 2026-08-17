@@ -14,10 +14,11 @@
 # windowing of its own.
 #
 # Build deps (ubuntu-24.04 names): build-essential meson ninja-build nasm
-# pkg-config cmake curl ca-certificates libx11-dev libxrandr-dev
-# libxinerama-dev libxcursor-dev libxi-dev libwayland-dev wayland-protocols
-# libxkbcommon-dev libfreetype-dev libfribidi-dev libharfbuzz-dev
-# libfontconfig-dev libasound2-dev libpulse-dev zlib1g-dev
+# pkg-config cmake curl ca-certificates python3-jinja2 libx11-dev
+# libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libwayland-dev
+# wayland-protocols libxkbcommon-dev libfreetype-dev libfribidi-dev
+# libharfbuzz-dev libfontconfig-dev libasound2-dev zlib1g-dev
+# libgl-dev libegl-dev libgles-dev
 
 set -euo pipefail
 
