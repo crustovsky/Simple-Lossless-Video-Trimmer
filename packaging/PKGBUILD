@@ -1,0 +1,32 @@
+# Maintainer: Michal Skorupka <michal@skorupka.me>
+#
+# For the AUR once the repo is public and a release is tagged. Build deps
+# beyond the source tarball (Dear ImGui, nlohmann-json, Catch2, NFD) are
+# pinned in CMakeLists.txt and fetched by CMake at configure time.
+
+pkgname=simple-lossless-video-trimmer
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Focused video trimmer: cut on a single-track timeline, export losslessly where possible"
+arch=(x86_64)
+url="https://github.com/crustovsky/trimmer-imgui"
+license=(GPL-3.0-or-later)
+depends=(glfw mpv libepoxy ffmpeg hicolor-icon-theme)
+makedepends=(cmake ninja)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')  # pin on release
+
+build() {
+  cmake -S "trimmer-imgui-$pkgver" -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+check() {
+  ctest --test-dir build --output-on-failure
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}
