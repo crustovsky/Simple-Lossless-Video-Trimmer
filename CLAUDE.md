@@ -15,8 +15,9 @@ compositing, no effects, no titles. If a feature request drifts toward
 Linux AppImage) but ships a ~350 MB onedir / ~130 MB AppImage, dominated by
 the CPython+PySide6 tax and PyInstaller quirks. Target here: a single
 ~5-10 MB binary, dynamically linked against system ffmpeg/libmpv on Linux
-(AUR package at near-zero size; static AppImage as fallback), static
-ffmpeg/libmpv on Windows (~100 MB floor is unavoidable there).
+(AUR package at near-zero size; static tarball as fallback). Linux-only:
+the Windows port was dropped (no machine to test on); a head start for
+any future contributor is parked on the `windows-port` branch.
 
 **The Python repo is the executable spec.** It stays frozen-ish as the
 reference implementation; diff behavior against it. When this rewrite
@@ -59,8 +60,8 @@ undo step, playhead parks on the trimmed boundary).
   as an image in the layout. Same integration the Python app proved in
   `player.py` (vo=libmpv, render context, update callback marshalled to the
   main loop; free the render context before destroying the mpv handle).
-- **ffmpeg/ffprobe via subprocess** (fork/exec + pipes; CreateProcess with
-  CREATE_NO_WINDOW on Windows). No ffmpeg linking, no wrapper libraries.
+- **ffmpeg/ffprobe via subprocess** (fork/exec + pipes). No ffmpeg
+  linking, no wrapper libraries.
 - **nativefiledialog-extended** for open/save dialogs (portal-backed on
   Linux).
 - JSON: a single-header library (nlohmann/json via FetchContent) is
@@ -198,8 +199,8 @@ Catch2):
 - `paths.{h,cpp}`: binary resolver (env override -> next-to-exe -> PATH).
 - `subprocess.{h,cpp}`: POSIX fork/exec runner; streamed stdout lines
   (ffmpeg `-progress`), SIGTERM-on-cancel, and a raw-chunk sink mode for
-  binary output (PCM). The Windows port swaps in CreateProcess +
-  CREATE_NO_WINDOW here.
+  binary output (PCM). (A CreateProcess engine for a would-be Windows
+  port sits on the parked `windows-port` branch.)
 - `cutter.{h,cpp}`: probe, keyframe scan, plan_segment, open-GOP scan,
   TS-splice export with all six findings preserved. Verified end to end
   against a generated 900-frame H.264/AAC clip: merged + separate exports
@@ -292,7 +293,16 @@ Gotcha for tests: GLFW/libdecor pulls GTK in-process on Wayland, so
 running with a broken PATH crashes in gdk-pixbuf's bwrap sandbox
 before the app even starts; that's the desktop, not the app.
 
-**Remaining**: the Windows port (parked on the `windows-port` branch
-as a WIP commit with known review findings to fix; plus a UTF-8
-active-code-page manifest + icon via a windres resource, and a Windows
-CI job), then final polish and a full review sweep before tagging.
+**Windows port: dropped** (2026-08-18; no machine to test on). The
+work-in-progress stays parked on the `windows-port` branch for any
+future contributor: subprocess CreateProcess engine, paths/stat/mkdtemp
+platform branches, ~30% of the total effort. Its WIP commit message
+lists the seven confirmed review findings to fix before it could merge;
+a UTF-8 active-code-page manifest, a windres icon resource, a Windows
+CI job, and the whole build/packaging story were never started.
+
+**Remaining**: final polish and a full review sweep before tagging.
+Known loose ends: scrub/zoom feel and fractional scaling never
+validated interactively on a >1 scale monitor, and cancelling a
+separate export leaves already-written files mixed with stale ones
+(no temp-name + rename scheme yet).

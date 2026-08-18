@@ -11,9 +11,11 @@ Status: feature-complete against the Python reference on Linux. Load
 (async, cancellable), embedded mpv preview, razor cuts, frame-accurate
 in/out trimming, waveform, skip-gaps preview, undo/redo, JSON sidecar
 (byte-compatible with the Python app), smart-render export (merged and
-separate) with a cancellable progress modal. Windows port in progress on
-a branch. See CLAUDE.md for the port map and the export-pipeline findings
-carried over from the Python implementation.
+separate) with a cancellable progress modal. Linux-only; a Windows port
+is not planned, though PRs are welcome (a partial port of the
+subprocess/paths layer is parked on the `windows-port` branch). See
+CLAUDE.md for the port map and the export-pipeline findings carried
+over from the Python implementation.
 
 ## Build
 
