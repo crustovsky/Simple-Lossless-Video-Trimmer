@@ -1,5 +1,6 @@
 #include "model.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -47,12 +48,6 @@ bool Model::redo() {
 }
 
 // --- editing ------------------------------------------------------------
-
-const Segment *Model::selected_segment() const {
-    if (selected >= 0 && selected < static_cast<int>(segments.size()))
-        return &segments[selected];
-    return nullptr;
-}
 
 std::optional<int> Model::segment_at(int frame) const {
     for (size_t i = 0; i < segments.size(); i++)
@@ -199,7 +194,14 @@ bool Model::load_sidecar() {
             !s["in"].is_number_integer() || !s["out"].is_number_integer())
             throw std::runtime_error("Sidecar " + path +
                                      " has non-integer frame numbers.");
-        segs.push_back({s["in"].get<int>(), s["out"].get<int>()});
+        // Range-check before narrowing: get<int> silently truncates a
+        // 64-bit value instead of throwing.
+        int64_t in_v = s["in"].get<int64_t>();
+        int64_t out_v = s["out"].get<int64_t>();
+        if (in_v < 0 || out_v < 0 || in_v > INT32_MAX || out_v > INT32_MAX)
+            throw std::runtime_error("Sidecar " + path +
+                                     " has out-of-range frame numbers.");
+        segs.push_back({static_cast<int>(in_v), static_cast<int>(out_v)});
     }
     validate(segs, path);
     segments = std::move(segs);

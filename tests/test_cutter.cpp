@@ -8,6 +8,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "cutter.h"
 
@@ -112,4 +113,26 @@ TEST_CASE("separate output paths naming") {
     auto paths = separate_output_paths("/videos/rec.MOV", 2, "/tmp/out");
     CHECK(paths == std::vector<std::string>{"/tmp/out/rec_001.MOV",
                                             "/tmp/out/rec_002.MOV"});
+}
+
+TEST_CASE("assert_supported gates on TS-carriable codecs") {
+    cutter::VideoInfo info;
+    info.vcodec = "h264";
+    info.acodec = "aac";
+    CHECK_NOTHROW(cutter::assert_supported(info));
+
+    info.vcodec = "mpeg2video";
+    CHECK_NOTHROW(cutter::assert_supported(info));
+
+    info.vcodec = "vp9";  // fine to preview, but TS can't carry it
+    CHECK_THROWS_WITH(cutter::assert_supported(info),
+                      Catch::Matchers::ContainsSubstring("vp9"));
+
+    info.vcodec = "h264";
+    info.acodec = "opus";
+    CHECK_THROWS_WITH(cutter::assert_supported(info),
+                      Catch::Matchers::ContainsSubstring("opus"));
+
+    info.acodec = std::nullopt;  // video-only sources are fine
+    CHECK_NOTHROW(cutter::assert_supported(info));
 }

@@ -694,7 +694,12 @@ int main(int argc, char **argv) {
         if (!io.WantTextInput && !modal_up && io.KeyCtrl &&
             ImGui::IsKeyPressed(ImGuiKey_O, false))
             pending_dialog = Dialog::Open;
-        if (!io.WantTextInput && !modal_up && model) {
+        // Keys are also inert during a live timeline gesture: a split,
+        // delete, or undo would shift segment indices under an in-flight
+        // edge drag, which would silently keep trimming a different
+        // segment.
+        if (!io.WantTextInput && !modal_up && model &&
+            !timeline.gesture_active()) {
             const bool ctrl = io.KeyCtrl, shift = io.KeyShift;
             // Each key is checked independently, not an else-chain: two
             // keys landing in the same UI frame (easy during a seek stall)
@@ -793,8 +798,12 @@ int main(int argc, char **argv) {
             if (sz.y > vid_area.y)
                 sz = ImVec2(vid_area.y * aspect, vid_area.y);
             float fb_scale = io.DisplayFramebufferScale.x;
-            bool resized = vfbo.ensure(static_cast<int>(sz.x * fb_scale),
-                                       static_cast<int>(sz.y * fb_scale));
+            // Clamp to 1px: an extreme display aspect can truncate a
+            // dimension to 0, and a 0-size attachment makes the FBO
+            // incomplete, which is a fatal error below.
+            bool resized =
+                vfbo.ensure(std::max(1, static_cast<int>(sz.x * fb_scale)),
+                            std::max(1, static_cast<int>(sz.y * fb_scale)));
             if (g_mpv_redraw.exchange(false) || resized) {
                 mpv_opengl_fbo fbo{static_cast<int>(vfbo.fbo), vfbo.w, vfbo.h,
                                    0};
@@ -1003,7 +1012,8 @@ int main(int argc, char **argv) {
         // Hand the requested dialog to the worker; pause playback so mpv
         // doesn't run on behind the system dialog.
         if (pending_dialog != Dialog::None) {
-            set_paused(true);
+            if (nfd_ok)  // don't pause playback when no dialog can open
+                set_paused(true);
             launch_dialog(pending_dialog);
             pending_dialog = Dialog::None;
         }

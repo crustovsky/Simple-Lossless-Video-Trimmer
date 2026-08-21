@@ -143,6 +143,16 @@ std::optional<Peaks> load(const std::string &source) {
         return std::nullopt;
     int pps = static_cast<int>(get_le(header + 8, 2));
     size_t count = get_le(header + 10, 4);
+    // Check the payload really is 2*count bytes before allocating: the
+    // count field can be corrupt while magic/size/mtime still match, and
+    // a garbage value would otherwise trigger a multi-GB allocation (the
+    // opposite of failing soft).
+    f.seekg(0, std::ios::end);
+    std::streamoff fsize = f.tellg();
+    if (fsize < 0 || static_cast<uint64_t>(fsize) !=
+                         sizeof header + 2 * static_cast<uint64_t>(count))
+        return std::nullopt;
+    f.seekg(sizeof header, std::ios::beg);
     Peaks peaks{pps, std::vector<int8_t>(count), std::vector<int8_t>(count)};
     if (!f.read(reinterpret_cast<char *>(peaks.mins.data()),
                 static_cast<std::streamsize>(count)) ||

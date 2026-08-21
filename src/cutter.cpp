@@ -30,6 +30,8 @@ std::optional<std::string> video_encoder(const std::string &codec) {
     if (codec == "vp9") return "libvpx-vp9";
     if (codec == "av1") return "libaom-av1";
     if (codec == "mpeg4") return "mpeg4";
+    if (codec == "mpeg1video") return "mpeg1video";
+    if (codec == "mpeg2video") return "mpeg2video";
     return std::nullopt;
 }
 
@@ -145,6 +147,10 @@ std::vector<std::string> encode_args(const VideoInfo &info) {
                          std::to_string(static_cast<int64_t>(*info.bit_rate * 1.5)),
                          "-bufsize",
                          std::to_string(static_cast<int64_t>(*info.bit_rate * 3))});
+    } else if (*venc == "mpeg1video" || *venc == "mpeg2video") {
+        // No CRF for the MPEG encoders; a fixed low quantizer is the
+        // near-transparent equivalent.
+        args.insert(args.end(), {"-q:v", "2"});
     }
     // Match the source's pixel format and colour so re-encoded parts splice
     // seamlessly with the copied body (otherwise 10-bit/HDR sources get
@@ -198,7 +204,8 @@ void render_part(const std::string &source, const Part &part,
 // as output metadata here (-display_rotation is an input option in
 // ffmpeg).
 void concat_ts(const std::vector<std::string> &ts_parts,
-               const std::string &out_path, std::optional<int> rotation) {
+               const std::string &out_path, std::optional<int> rotation,
+               const std::atomic<bool> *cancel) {
     std::string spec = "concat:";
     for (size_t i = 0; i < ts_parts.size(); i++) {
         if (i)
@@ -211,7 +218,9 @@ void concat_ts(const std::vector<std::string> &ts_parts,
         cmd.insert(cmd.end(),
                    {"-display_rotation:v:0", std::to_string(*rotation)});
     cmd.insert(cmd.end(), {"-i", spec, "-c", "copy", out_path});
-    run_checked(cmd);
+    // Through run_ffmpeg (not run_checked) so Cancel still terminates the
+    // mux step; on huge files even a stream copy takes a while.
+    run_ffmpeg(std::move(cmd), cancel, nullptr);
 }
 
 std::vector<std::vector<Part>> make_plans(const std::vector<Segment> &segments,
@@ -444,6 +453,11 @@ void assert_supported(const VideoInfo &info) {
 
 bool is_open_gop(const std::string &source, const std::string &vcodec,
                  const std::atomic<bool> *cancel) {
+    // MPEG-1/2 GOPs are commonly open (closed_gop unset) and this scan
+    // only parses h264/hevc headers; assume open, so the export
+    // re-encodes those segments whole instead of risking a bad splice.
+    if (vcodec == "mpeg1video" || vcodec == "mpeg2video")
+        return true;
     if (vcodec != "hevc" && vcodec != "h264")
         return false;
     bool cancelled = false;
@@ -511,6 +525,7 @@ std::vector<std::string> export_separate(
     // whole batch into place only once all of them rendered: a cancelled
     // or failed run then leaves no mix of new and stale outputs behind.
     std::vector<std::string> part_paths;
+    size_t renamed = 0;
     try {
         for (size_t i = 0; i < plans.size(); i++) {
             std::string label = "Segment " + std::to_string(i + 1) + " of " +
@@ -523,14 +538,16 @@ std::vector<std::string> export_separate(
                 progress(done, total,
                          "Writing segment " + std::to_string(i + 1));
             part_paths.push_back(part_path_for(out_paths[i]));
-            concat_ts(ts_parts, part_paths.back(), info.rotation);
+            concat_ts(ts_parts, part_paths.back(), info.rotation, cancel);
         }
-        for (size_t i = 0; i < part_paths.size(); i++)
-            fs::rename(part_paths[i], out_paths[i]);
+        for (; renamed < part_paths.size(); renamed++)
+            fs::rename(part_paths[renamed], out_paths[renamed]);
     } catch (...) {
-        for (const std::string &p : part_paths) {
+        // All-or-nothing also holds if a rename in the commit loop threw:
+        // roll back the outputs already renamed along with the temps.
+        for (size_t i = 0; i < part_paths.size(); i++) {
             std::error_code ec;
-            fs::remove(p, ec);
+            fs::remove(i < renamed ? out_paths[i] : part_paths[i], ec);
         }
         throw;
     }
@@ -567,7 +584,7 @@ std::string export_merged(const std::string &source,
     // half-written file under the final name.
     std::string part = part_path_for(out_path);
     try {
-        concat_ts(all_parts, part, info.rotation);
+        concat_ts(all_parts, part, info.rotation, cancel);
         fs::rename(part, out_path);
     } catch (...) {
         std::error_code ec;

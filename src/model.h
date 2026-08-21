@@ -51,8 +51,6 @@ public:
 
     // --- editing --------------------------------------------------------
 
-    const Segment *selected_segment() const;
-
     // Index of the segment whose kept range contains `frame`, else nullopt.
     std::optional<int> segment_at(int frame) const;
 

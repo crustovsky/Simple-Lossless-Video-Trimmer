@@ -15,15 +15,29 @@ namespace subprocess {
 
 namespace {
 
+// Both ends O_CLOEXEC from birth: another thread can fork() between our
+// pipe creation and the parent-side closes, and a write end leaking into
+// that unrelated child would hold off EOF on our read end for as long as
+// it lives, hanging the poll loop below. dup2 in our own child clears the
+// flag on the stdio copies, so exec still inherits those.
 struct Pipe {
     int r = -1, w = -1;
     Pipe() {
         int fds[2];
-        if (pipe(fds) != 0)
-            throw std::runtime_error("pipe() failed");
+        if (pipe2(fds, O_CLOEXEC) != 0)
+            throw std::runtime_error("pipe2() failed");
         r = fds[0];
         w = fds[1];
-        fcntl(r, F_SETFD, FD_CLOEXEC);
+    }
+    ~Pipe() {
+        close_end(r);
+        close_end(w);
+    }
+    static void close_end(int &fd) {
+        if (fd >= 0) {
+            close(fd);
+            fd = -1;
+        }
     }
 };
 
@@ -103,24 +117,25 @@ RunResult run_impl(
     if (pid == 0) {
         dup2(out_pipe.w, STDOUT_FILENO);
         dup2(err_pipe.w, STDERR_FILENO);
-        close(out_pipe.w);
-        close(err_pipe.w);
+        // The originals (and the read ends) are O_CLOEXEC; exec drops them.
         execvp(argv[0], argv.data());
         std::fprintf(stderr, "exec %s: %s\n", argv[0], std::strerror(errno));
         _exit(127);
     }
-    close(out_pipe.w);
-    close(err_pipe.w);
+    Pipe::close_end(out_pipe.w);
+    Pipe::close_end(err_pipe.w);
 
     RunResult result{0, "", ""};
     bool terminated = false;
     int term_polls = 0;  // poll rounds since SIGTERM was sent
+    // Streams point at the Pipe fds, so any exit path (including the
+    // poll-error break below) leaves cleanup to the Pipe destructors.
     struct Stream {
-        int fd;
+        int *fd;
         std::string *sink;
         bool is_stdout;
-    } streams[2] = {{out_pipe.r, &result.out, true},
-                    {err_pipe.r, &result.err, false}};
+    } streams[2] = {{&out_pipe.r, &result.out, true},
+                    {&err_pipe.r, &result.err, false}};
     int open_count = 2;
 
     while (open_count > 0) {
@@ -136,8 +151,8 @@ RunResult run_impl(
         pollfd fds[2];
         int n = 0;
         for (Stream &s : streams)
-            if (s.fd >= 0)
-                fds[n++] = {s.fd, POLLIN, 0};
+            if (*s.fd >= 0)
+                fds[n++] = {*s.fd, POLLIN, 0};
         if (poll(fds, n, 200) < 0) {
             if (errno == EINTR)
                 continue;
@@ -145,13 +160,13 @@ RunResult run_impl(
         }
         n = 0;
         for (Stream &s : streams) {
-            if (s.fd < 0)
+            if (*s.fd < 0)
                 continue;
             pollfd &pfd = fds[n++];
             if (!(pfd.revents & (POLLIN | POLLHUP)))
                 continue;
             char buf[65536];
-            ssize_t got = read(s.fd, buf, sizeof buf);
+            ssize_t got = read(*s.fd, buf, sizeof buf);
             if (got > 0) {
                 std::string_view chunk(buf, static_cast<size_t>(got));
                 if (s.is_stdout && on_stdout_data) {
@@ -161,8 +176,7 @@ RunResult run_impl(
                     s.sink->append(chunk);
                 }
             } else if (got == 0 || (got < 0 && errno != EINTR)) {
-                close(s.fd);
-                s.fd = -1;
+                Pipe::close_end(*s.fd);
                 open_count--;
             }
         }

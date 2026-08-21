@@ -11,15 +11,23 @@ pkgdesc="Focused video trimmer: cut on a single-track timeline, export losslessl
 arch=(x86_64)
 url="https://github.com/crustovsky/trimmer-imgui"
 license=(GPL-3.0-or-later)
-depends=(glfw mpv libepoxy ffmpeg hicolor-icon-theme)
-makedepends=(cmake ninja)
+# dbus: nativefiledialog-extended's portal backend links libdbus-1 (and
+# needs its headers at build time; Arch doesn't split -dev packages).
+depends=(glfw mpv libepoxy ffmpeg dbus hicolor-icon-theme)
+# git: CMake FetchContent clones imgui/Catch2/NFD at configure time.
+makedepends=(cmake ninja git)
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')  # pin on release
 
-build() {
+prepare() {
+  # Configure here: all FetchContent downloads happen at configure time,
+  # and build() is expected to work offline.
   cmake -S "trimmer-imgui-$pkgver" -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr
+}
+
+build() {
   cmake --build build
 }
 

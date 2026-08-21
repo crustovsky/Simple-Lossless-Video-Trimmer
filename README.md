@@ -25,9 +25,9 @@ cmake --build build
 ./build/trimmer [VIDEO]
 ```
 
-Needs: cmake, ninja, a C++20 compiler, pkg-config, glfw, libmpv, libepoxy
-(on Arch: `glfw mpv libepoxy`; on Debian/Ubuntu additionally
-`libdbus-1-dev` for the portal file dialogs). Dear ImGui, nlohmann-json,
+Needs: cmake, ninja, git, a C++20 compiler, pkg-config, glfw, libmpv,
+libepoxy, and dbus for the portal file dialogs (on Arch: `glfw mpv
+libepoxy dbus`; on Debian/Ubuntu: `libdbus-1-dev`). Dear ImGui, nlohmann-json,
 Catch2, and nativefiledialog-extended are fetched at configure time.
 ffmpeg/ffprobe are runtime dependencies, resolved from `PATH` (or
 `TRIMMER_FFMPEG` / `TRIMMER_FFPROBE` overrides).

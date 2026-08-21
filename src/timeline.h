@@ -43,6 +43,12 @@ public:
         return time_pos;
     }
 
+    // True while a mouse gesture (ruler scrub or edge drag) is in flight.
+    // Model-mutating shortcuts must be ignored then: a split/delete/undo
+    // would shift segment indices under the live edge drag and it would
+    // silently continue trimming a different segment.
+    bool gesture_active() const { return drag_t_ >= 0 || edge_seg_ >= 0; }
+
 private:
     void set_pending(double t);  // playhead holds `t` until mpv lands there
 

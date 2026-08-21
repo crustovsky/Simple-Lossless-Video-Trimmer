@@ -135,6 +135,10 @@ Re-encode params: source codec family (libx264/libx265/...), matched
 pix_fmt + colour tags, CRF 18 VBV-capped at 1.5x source video bitrate when
 ffprobe reports one. Codec scope is TS-carriable only: video
 h264/hevc/mpeg1-2, audio aac/ac3/eac3/mp3/mp2; anything else fails loudly.
+MPEG-1/2 sources re-encode via the native mpeg1video/mpeg2video encoders
+(-q:v 2) and are conservatively treated as open-GOP, so their segments
+re-encode whole (the header scan in finding 5 only parses h264/hevc; the
+Python app would copy-splice them and risk a silent bad splice).
 
 **Verifying exports:** check with `ffmpeg -v error -i FILE -f null -` and/or
 `mpv --vo=gpu-next FILE`; the `dmabuf-wayland` VO refuses valid 10-bit HDR
