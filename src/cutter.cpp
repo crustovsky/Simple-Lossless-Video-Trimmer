@@ -228,6 +228,16 @@ void check_cancel(const std::atomic<bool> *cancel) {
         throw ExportCancelled();
 }
 
+// Temp name for an in-progress output next to its final path: hidden and
+// marked ".part", but keeping the real extension last so ffmpeg still
+// infers the output container from it.
+std::string part_path_for(const std::string &out_path) {
+    fs::path p(out_path);
+    return (p.parent_path() /
+            ("." + p.stem().string() + ".part" + p.extension().string()))
+        .string();
+}
+
 struct TempDir {
     fs::path path;
     TempDir() {
@@ -497,17 +507,32 @@ std::vector<std::string> export_separate(
     int done = 0;
 
     TempDir tmp;
-    for (size_t i = 0; i < plans.size(); i++) {
-        std::string label = "Segment " + std::to_string(i + 1) + " of " +
-                            std::to_string(segments.size());
-        std::vector<std::string> ts_parts = render_parts(
-            source, plans[i], info, tmp.path, "seg" + std::to_string(i),
-            label, done, total, progress, cancel);
-        check_cancel(cancel);
-        if (progress)
-            progress(done, total,
-                     "Writing segment " + std::to_string(i + 1));
-        concat_ts(ts_parts, out_paths[i], info.rotation);
+    // Write every segment to a hidden .part name first and rename the
+    // whole batch into place only once all of them rendered: a cancelled
+    // or failed run then leaves no mix of new and stale outputs behind.
+    std::vector<std::string> part_paths;
+    try {
+        for (size_t i = 0; i < plans.size(); i++) {
+            std::string label = "Segment " + std::to_string(i + 1) + " of " +
+                                std::to_string(segments.size());
+            std::vector<std::string> ts_parts = render_parts(
+                source, plans[i], info, tmp.path, "seg" + std::to_string(i),
+                label, done, total, progress, cancel);
+            check_cancel(cancel);
+            if (progress)
+                progress(done, total,
+                         "Writing segment " + std::to_string(i + 1));
+            part_paths.push_back(part_path_for(out_paths[i]));
+            concat_ts(ts_parts, part_paths.back(), info.rotation);
+        }
+        for (size_t i = 0; i < part_paths.size(); i++)
+            fs::rename(part_paths[i], out_paths[i]);
+    } catch (...) {
+        for (const std::string &p : part_paths) {
+            std::error_code ec;
+            fs::remove(p, ec);
+        }
+        throw;
     }
     return out_paths;
 }
@@ -538,7 +563,17 @@ std::string export_merged(const std::string &source,
     check_cancel(cancel);
     if (progress)
         progress(done, total, "Writing merged file");
-    concat_ts(all_parts, out_path, info.rotation);
+    // Same .part + rename dance as export_separate: never leave a
+    // half-written file under the final name.
+    std::string part = part_path_for(out_path);
+    try {
+        concat_ts(all_parts, part, info.rotation);
+        fs::rename(part, out_path);
+    } catch (...) {
+        std::error_code ec;
+        fs::remove(part, ec);
+        throw;
+    }
     return out_path;
 }
 

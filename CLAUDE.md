@@ -252,9 +252,10 @@ skips NFD_Quit (the portal backend derefs its connection), dialogs run
 between frames with playback paused (never inside NewFrame/Render),
 gestures end when a modal opens, closing the window cancels and joins
 the worker, the GOP scan runs at load (open-GOP sources must not
-copy-splice). Known limitation: cancelling a separate export leaves
-already-written files mixed with stale ones from a previous run (no
-temp-name + rename scheme yet).
+copy-splice). Exports write to hidden `.part` temp names (real
+extension kept last so ffmpeg still infers the container) and rename
+into place only after the whole export succeeded; cancel or failure
+removes the temps, so no mix of new and stale outputs is left behind.
 
 **Async load + Ctrl+O are in** (`main.cpp`): the probe + keyframe + GOP
 scan runs on a worker (`scan_source`) behind a cancellable "Loading"
@@ -302,7 +303,7 @@ a UTF-8 active-code-page manifest, a windres icon resource, a Windows
 CI job, and the whole build/packaging story were never started.
 
 **Remaining**: final polish and a full review sweep before tagging.
-Known loose ends: scrub/zoom feel and fractional scaling never
-validated interactively on a >1 scale monitor, and cancelling a
-separate export leaves already-written files mixed with stale ones
-(no temp-name + rename scheme yet).
+Interactive validation on a scale-2 Hyprland monitor is underway
+(2026-08-21) and has already fixed double scaling, a frozen-app
+warning during dialogs, and a vertically mirrored video; scrub/zoom
+feel still needs a final sign-off.
