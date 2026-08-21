@@ -1,0 +1,91 @@
+# Final hand-test checklist (pre-tag)
+
+One full pass of this list on a real recording (plus the noted synthetic
+cases) is the gate for tagging v0.2.0 and flipping the repo public.
+Automated coverage (ctest, CI, export e2e) already guards the logic; this
+list is only what needs human eyes and hands.
+
+## Setup
+
+- [ ] Fresh build from a clean clone (`cmake -B build -G Ninja && cmake
+      --build build`), tests green.
+- [ ] Static tarball from a `workflow_dispatch` run of release.yml:
+      unpack somewhere, runs, plays video, bundled ffmpeg wins over PATH.
+
+## Load
+
+- [ ] Startup with no argument: open dialog appears, cancel leaves an
+      idle window (toolbar disabled, keys inert), Ctrl+O works after.
+- [ ] Load an hour-plus recording: loading modal shows, UI stays live,
+      cancel mid-scan works, window title updates on success.
+- [ ] Ctrl+O with unsaved edits: discard-changes modal; cancel keeps
+      the current session intact.
+- [ ] A VFR file shows the [VFR] indicator and the load warning.
+- [ ] An unsupported-codec file fails loudly with a readable message.
+
+## Playback and keys
+
+- [ ] Space, K, J/L shuttle ramp (1x-2x-4x-8x, K/Space reset).
+- [ ] Arrows frame-step both ways; Shift+arrows jump 1s; Home/End.
+- [ ] G skip-gaps: hops gaps during forward play, reverse shuttle hops
+      backwards, pauses when running out of kept material.
+
+## Timeline
+
+- [ ] Ruler scrub: exact seek on press, smooth keyframe seeks while
+      dragging, exact re-land on release; playhead tracks the mouse even
+      when the video lags.
+- [ ] Clip-bar click: selects the segment under the cursor and jumps
+      the playhead there; an edge click only grabs the edge.
+- [ ] Edge-drag trim: 6px hit zone, own-side preference at a shared
+      boundary, clamps at neighbors, whole drag undoes as one step,
+      playhead parks on the trimmed boundary.
+- [ ] Editing keys (S, Del, Ctrl+Z) do nothing while a scrub or edge
+      drag is held.
+- [ ] Zoom: +/- and scroll centred on cursor, \ fits, extreme zoom-in
+      still scrubs frame-accurately.
+- [ ] Waveform appears after background extraction; delete the .peaks
+      file, reload, it regenerates; truncate/corrupt it, reload, it
+      regenerates silently.
+
+## Editing and sidecar
+
+- [ ] S razor splits without discarding; I/O move in/out and reject
+      (status message) outside the valid range; Del deletes, Shift+Del
+      cancels; undo/redo across a mixed edit session behaves.
+- [ ] Dirty marker in the title tracks edits and clears on Ctrl+S.
+- [ ] Sidecar cross-check: save here, open in the Python app; save
+      there, open here.
+
+## Export
+
+- [ ] Ctrl+E merged: suggested `<stem>_trimmed<ext>`, extension appended
+      if missing, refuses the source as target.
+- [ ] Ctrl+Shift+E separate: folder picker, overwrite-confirmation modal
+      when files exist.
+- [ ] Progress modal counts frames and labels parts; cancel mid-export
+      kills ffmpeg and leaves no output files and no .part temps.
+- [ ] Exports decode clean (`ffmpeg -v error -i FILE -f null -`) and play
+      in mpv; cut points land frame-exact against the timeline.
+- [ ] One open-GOP HEVC source (if available): exports via whole-segment
+      re-encode, splices clean.
+- [ ] One rotated phone clip (if available): orientation survives export.
+
+## HiDPI / Wayland (Hyprland)
+
+- [ ] Correct UI scale and crisp fonts on the scale-2 monitor and on a
+      scale-1 monitor; drag the window between them, scale follows.
+- [ ] No compositor "app frozen" warning while any file dialog is open.
+- [ ] Desktop icon and app id resolve after `cmake --install` (dock,
+      alt-tab, .desktop launcher).
+
+## Release steps (after the list above is green)
+
+1. CI green on the tagged commit.
+2. `git tag v0.2.0 && git push origin v0.2.0`; release.yml publishes the
+   static tarball on the GitHub Release.
+3. Download the release tarball, test on a machine without dev packages.
+4. Pin `sha256sums` in packaging/PKGBUILD from the release tarball,
+   `makepkg` in a clean chroot, commit.
+5. Flip the repo public; submit the PKGBUILD to the AUR.
+6. Point the Python repo's README here and archive it once parity holds.

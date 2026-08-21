@@ -306,8 +306,19 @@ lists the seven confirmed review findings to fix before it could merge;
 a UTF-8 active-code-page manifest, a windres icon resource, a Windows
 CI job, and the whole build/packaging story were never started.
 
-**Remaining**: final polish and a full review sweep before tagging.
-Interactive validation on a scale-2 Hyprland monitor is underway
-(2026-08-21) and has already fixed double scaling, a frozen-app
-warning during dialogs, and a vertically mirrored video; scrub/zoom
-feel still needs a final sign-off.
+**Review sweep done** (2026-08-21): four parallel reviewers over the
+full tree, findings verified and fixed in one commit: subprocess pipe
+fds O_CLOEXEC from birth (cross-thread fork could leak a write end and
+hang the poll loop), .peaks bucket count validated against file size
+before allocating, MPEG-1/2 export made functional (native encoders,
+conservatively treated as open-GOP), .part commit rollback + cancellable
+concat, editing keys inert during live timeline gestures, sidecar range
+check, PKGBUILD git/dbus deps + offline build(), json URL_HASH pinned,
+assert_supported tests. Interactive validation on scale-1/scale-2
+Hyprland monitors signed off (fixed along the way: double UI scaling,
+frozen-app warning during dialogs, vertically mirrored video,
+clip-bar click-to-jump).
+
+**Remaining**: one full pass of TESTING.md (the final hand-test
+checklist), then the release steps at its end: tag v0.2.0, pin the
+PKGBUILD sha256, flip the repo public, AUR.
