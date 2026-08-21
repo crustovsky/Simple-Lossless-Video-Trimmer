@@ -190,10 +190,15 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
             park_target_ = -1;
             last_park_ = -1;
         } else {
-            int f = std::clamp(static_cast<int>(std::lround(mouse_t() * fps)),
-                               0, m.total_frames - 1);
+            double t = mouse_t();
+            int f = std::clamp(static_cast<int>(std::lround(t * fps)), 0,
+                               m.total_frames - 1);
             if (std::optional<int> idx = m.segment_at(f))
                 m.selected = *idx;
+            // Clicking the clip bar also jumps the playhead there, like
+            // the ruler (an edge click must not: it grabs the edge).
+            mpv_seek(mpv, t, "absolute+exact");
+            set_pending(t);
         }
     }
     // The model can change under a live drag (the undo/delete keys still

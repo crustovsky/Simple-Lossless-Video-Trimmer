@@ -200,9 +200,15 @@ int main(int argc, char **argv) {
     float sx = 1.0f, sy = 1.0f;
     glfwGetWindowContentScale(win, &sx, &sy);
     g_scale = sx;
-    ImGui::GetStyle().ScaleAllSizes(sx);
     glfwSetWindowContentScaleCallback(
         win, [](GLFWwindow *, float nsx, float) { g_scale = nsx; });
+    // UI scaling happens per frame in the loop: on Wayland GLFW already
+    // renders the framebuffer at monitor scale, so scaling fonts/style by
+    // the content scale too would double-apply it (everything 2x on a
+    // scale-2 monitor). Only the part the framebuffer does not cover may
+    // be applied, and that ratio is only known once the surface is up.
+    const ImGuiStyle base_style = ImGui::GetStyle();
+    float applied_scale = 1.0f;
     ImGui_ImplGlfw_InitForOpenGL(win, true);
     ImGui_ImplOpenGL3_Init("#version 330");
 
@@ -342,10 +348,18 @@ int main(int argc, char **argv) {
     std::future<std::string> export_future;
     std::string pending_sep_dir;  // separate export awaiting the
     std::vector<std::string> pending_overwrites;  // overwrite confirmation
-    // Native dialogs are deferred and run between frames, never inside
-    // NewFrame/Render (they block the loop).
+    // Native dialogs run on a worker thread: the portal call blocks until
+    // the user picks, and a blocked main loop stops answering Wayland
+    // pings (the compositor then flags the app as frozen). The loop keeps
+    // rendering behind a wait modal and acts on the result when it lands.
     enum class Dialog { None, ExportMerged, ExportSeparate, Open };
     Dialog pending_dialog = Dialog::None;
+    struct DialogOutcome {
+        Dialog kind = Dialog::None;
+        nfdresult_t res = NFD_CANCEL;
+        std::string path;  // chosen path, or the error text on NFD_ERROR
+    };
+    std::future<DialogOutcome> dialog_future;
     std::string pending_open_path;  // chosen file awaiting dirty-discard OK
 
     auto start_export = [&](bool merged, std::string target) {
@@ -392,73 +406,61 @@ int main(int argc, char **argv) {
             });
     };
 
-    auto export_request = [&](bool merged) {
-        if (!model || export_future.valid())
-            return;  // nothing to export / one export at a time
+    // Runs only the blocking NFD call on the worker; everything that reads
+    // or writes app state stays on the main thread (computed before the
+    // launch, or applied in finish_dialog when the result lands).
+    auto launch_dialog = [&](Dialog kind) {
+        if (kind == Dialog::None || dialog_future.valid())
+            return;  // one dialog at a time
         if (!nfd_ok) {
             status = "File dialogs unavailable (NFD failed to initialize).";
             return;
         }
-        std::filesystem::path src(model->source);
-        std::string src_dir = src.parent_path().string();
-        // A bare relative source has an empty parent; NFD only skips the
-        // location hint on null, an empty string goes over dbus as-is.
-        const char *def_dir = src_dir.empty() ? nullptr : src_dir.c_str();
-        std::error_code ec;
-        if (merged) {
-            std::string suggested =
-                src.stem().string() + "_trimmed" + src.extension().string();
-            nfdchar_t *out = nullptr;
-            nfdresult_t r =
-                NFD_SaveDialog(&out, nullptr, 0, def_dir, suggested.c_str());
-            if (r == NFD_OKAY) {
-                std::string target(out);
-                NFD_FreePath(out);
-                // ffmpeg picks the muxer from the extension at the very
-                // end of the render; a bare name would waste the whole run.
-                if (!std::filesystem::path(target).has_extension())
-                    target += src.extension().string();
-                // The render runs ffmpeg with -y; the source must never be
-                // a target or it is destroyed.
-                if (std::filesystem::equivalent(target, model->source, ec)) {
-                    status = "Refusing to overwrite the source file.";
-                    return;
-                }
-                start_export(true, std::move(target));
-            } else if (r == NFD_ERROR) {
-                status = std::string("File dialog failed: ") + NFD_GetError();
-            }
-        } else {
-            nfdchar_t *out = nullptr;
-            nfdresult_t r = NFD_PickFolder(&out, def_dir);
-            if (r == NFD_OKAY) {
-                std::string dir(out);
-                NFD_FreePath(out);
-                // The save dialog confirms overwrites for the merged file;
-                // do the same for the per-segment names, and refuse if one
-                // of them is the source itself (a source named *_NNN).
-                std::vector<std::string> existing;
-                for (const std::string &p : cutter::separate_output_paths(
-                         model->source,
-                         static_cast<int>(model->segments.size()), dir)) {
-                    if (std::filesystem::equivalent(p, model->source, ec)) {
-                        status = "Refusing to overwrite the source file.";
-                        return;
-                    }
-                    if (std::filesystem::exists(p, ec))
-                        existing.push_back(
-                            std::filesystem::path(p).filename().string());
-                }
-                if (existing.empty()) {
-                    start_export(false, std::move(dir));
-                } else {
-                    pending_sep_dir = std::move(dir);
-                    pending_overwrites = std::move(existing);
-                }
-            } else if (r == NFD_ERROR) {
-                status = std::string("File dialog failed: ") + NFD_GetError();
-            }
+        if (kind == Dialog::Open) {
+            if (load_future.valid() || export_future.valid())
+                return;
+        } else if (!model || export_future.valid()) {
+            return;  // nothing to export / one export at a time
         }
+        std::string src_dir, suggested;
+        if (kind != Dialog::Open) {
+            std::filesystem::path src(model->source);
+            src_dir = src.parent_path().string();
+            suggested =
+                src.stem().string() + "_trimmed" + src.extension().string();
+        }
+        dialog_future = std::async(
+            std::launch::async, [kind, src_dir, suggested] {
+                // A bare relative source has an empty parent; NFD only
+                // skips the location hint on null, an empty string goes
+                // over dbus as-is.
+                const char *def_dir =
+                    src_dir.empty() ? nullptr : src_dir.c_str();
+                DialogOutcome o;
+                o.kind = kind;
+                nfdchar_t *out = nullptr;
+                switch (kind) {
+                case Dialog::Open:
+                    o.res = NFD_OpenDialog(&out, nullptr, 0, nullptr);
+                    break;
+                case Dialog::ExportMerged:
+                    o.res = NFD_SaveDialog(&out, nullptr, 0, def_dir,
+                                           suggested.c_str());
+                    break;
+                case Dialog::ExportSeparate:
+                    o.res = NFD_PickFolder(&out, def_dir);
+                    break;
+                case Dialog::None:
+                    break;
+                }
+                if (o.res == NFD_OKAY) {
+                    o.path = out;
+                    NFD_FreePath(out);
+                } else if (o.res == NFD_ERROR) {
+                    o.path = NFD_GetError();
+                }
+                return o;
+            });
     };
 
     // --- load: scan on a worker, swap the state in on success -----------
@@ -526,26 +528,66 @@ int main(int argc, char **argv) {
             });
     };
 
-    auto open_request = [&] {
-        if (load_future.valid() || export_future.valid())
-            return;
-        if (!nfd_ok) {
-            status = "File dialogs unavailable (NFD failed to initialize).";
+    auto finish_dialog = [&](DialogOutcome o) {
+        if (o.res == NFD_ERROR) {
+            status = "File dialog failed: " + o.path;
             return;
         }
-        nfdchar_t *out = nullptr;
-        nfdresult_t r = NFD_OpenDialog(&out, nullptr, 0, nullptr);
-        if (r == NFD_OKAY) {
-            std::string p(out);
-            NFD_FreePath(out);
+        if (o.res != NFD_OKAY) {  // cancelled
+            if (o.kind == Dialog::Open && !model)
+                status = NO_FILE_HINT;
+            return;
+        }
+        std::error_code ec;
+        switch (o.kind) {
+        case Dialog::Open:
             if (model && model->dirty)
-                pending_open_path = std::move(p);  // confirm discard first
+                pending_open_path = std::move(o.path);  // confirm discard
             else
-                begin_load(std::move(p));
-        } else if (r == NFD_ERROR) {
-            status = std::string("File dialog failed: ") + NFD_GetError();
-        } else if (!model) {
-            status = NO_FILE_HINT;
+                begin_load(std::move(o.path));
+            break;
+        case Dialog::ExportMerged: {
+            std::string target = std::move(o.path);
+            // ffmpeg picks the muxer from the extension at the very end
+            // of the render; a bare name would waste the whole run.
+            if (!std::filesystem::path(target).has_extension())
+                target +=
+                    std::filesystem::path(model->source).extension().string();
+            // The render runs ffmpeg with -y; the source must never be a
+            // target or it is destroyed.
+            if (std::filesystem::equivalent(target, model->source, ec)) {
+                status = "Refusing to overwrite the source file.";
+                return;
+            }
+            start_export(true, std::move(target));
+            break;
+        }
+        case Dialog::ExportSeparate: {
+            // The save dialog confirms overwrites for the merged file; do
+            // the same for the per-segment names, and refuse if one of
+            // them is the source itself (a source named *_NNN).
+            std::vector<std::string> existing;
+            for (const std::string &p : cutter::separate_output_paths(
+                     model->source, static_cast<int>(model->segments.size()),
+                     o.path)) {
+                if (std::filesystem::equivalent(p, model->source, ec)) {
+                    status = "Refusing to overwrite the source file.";
+                    return;
+                }
+                if (std::filesystem::exists(p, ec))
+                    existing.push_back(
+                        std::filesystem::path(p).filename().string());
+            }
+            if (existing.empty()) {
+                start_export(false, std::move(o.path));
+            } else {
+                pending_sep_dir = std::move(o.path);
+                pending_overwrites = std::move(existing);
+            }
+            break;
+        }
+        case Dialog::None:
+            break;
         }
     };
 
@@ -615,18 +657,39 @@ int main(int argc, char **argv) {
                 set_paused(true);
         }
 
+        // Effective UI scale: content scale over framebuffer scale. On
+        // Wayland the framebuffer is already monitor-scaled (ratio == 1,
+        // nothing to do); on X11 the framebuffer is 1:1 and the content
+        // scale is applied here. Quantized so integer rounding of the
+        // pixel sizes can't jitter it during resizes.
+        int lw = 0, lh = 0, pw = 0, ph = 0;
+        glfwGetWindowSize(win, &lw, &lh);
+        glfwGetFramebufferSize(win, &pw, &ph);
+        const float fb_ratio = lw > 0 ? static_cast<float>(pw) / lw : 1.0f;
+        const float ui_scale =
+            std::round(g_scale / fb_ratio * 20.0f) / 20.0f;
+        ImGuiStyle &style = ImGui::GetStyle();
+        if (ui_scale != applied_scale) {
+            // Rescale from the pristine style, not the current one:
+            // repeated in-place ScaleAllSizes calls compound rounding.
+            const float dpi = style.FontScaleDpi;
+            style = base_style;
+            style.ScaleAllSizes(ui_scale);
+            style.FontScaleDpi = dpi;
+            applied_scale = ui_scale;
+        }
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
-        ImGuiStyle &style = ImGui::GetStyle();
-        style.FontScaleDpi = g_scale;
+        style.FontScaleDpi = ui_scale;
 
         // Modals block mouse input on the rest of the window by themselves,
         // but our key handling reads ImGui IO directly, so gate it too.
         const bool modal_up = export_future.valid() ||
                               !pending_sep_dir.empty() ||
                               load_future.valid() ||
-                              !pending_open_path.empty();
+                              !pending_open_path.empty() ||
+                              dialog_future.valid();
         // Ctrl+O works with or without a loaded file.
         if (!io.WantTextInput && !modal_up && io.KeyCtrl &&
             ImGui::IsKeyPressed(ImGuiKey_O, false))
@@ -735,7 +798,12 @@ int main(int argc, char **argv) {
             if (g_mpv_redraw.exchange(false) || resized) {
                 mpv_opengl_fbo fbo{static_cast<int>(vfbo.fbo), vfbo.w, vfbo.h,
                                    0};
-                int flip_y = 1;
+                // No flip: mpv's normal GL orientation puts the image top
+                // row at V=0 here, which is exactly where ImGui::Image's
+                // default UVs sample the top of the quad. (Verified with a
+                // corner-marked clip; flip_y=1 showed it vertically
+                // mirrored.)
+                int flip_y = 0;
                 mpv_render_param render_params[] = {
                     {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
                     {MPV_RENDER_PARAM_FLIP_Y, &flip_y},
@@ -798,6 +866,25 @@ int main(int argc, char **argv) {
                           time_pos);
         else if (!load_future.valid())
             ImGui::TextDisabled("%s", NO_FILE_HINT);
+
+        // Native dialog in flight: the portal dialog is its own window, so
+        // keep rendering (and answering compositor pings) behind a modal
+        // that blocks our UI, and apply the choice when the worker lands.
+        if (dialog_future.valid()) {
+            if (!ImGui::IsPopupOpen("File dialog"))
+                ImGui::OpenPopup("File dialog");
+            if (ImGui::BeginPopupModal("File dialog", nullptr,
+                                       ImGuiWindowFlags_AlwaysAutoResize)) {
+                ImGui::TextUnformatted(
+                    "Waiting for the system file dialog...");
+                if (dialog_future.wait_for(std::chrono::seconds(0)) ==
+                    std::future_status::ready) {
+                    finish_dialog(dialog_future.get());
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+        }
 
         // Export progress modal; polls the worker's future and progress.
         if (export_future.valid()) {
@@ -913,24 +1000,11 @@ int main(int argc, char **argv) {
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(win);
 
-        // The native dialog blocks this loop; run it between frames (never
-        // inside NewFrame/Render) and pause playback so mpv doesn't run on
-        // behind it.
+        // Hand the requested dialog to the worker; pause playback so mpv
+        // doesn't run on behind the system dialog.
         if (pending_dialog != Dialog::None) {
             set_paused(true);
-            switch (pending_dialog) {
-            case Dialog::ExportMerged:
-                export_request(true);
-                break;
-            case Dialog::ExportSeparate:
-                export_request(false);
-                break;
-            case Dialog::Open:
-                open_request();
-                break;
-            case Dialog::None:
-                break;
-            }
+            launch_dialog(pending_dialog);
             pending_dialog = Dialog::None;
         }
 
@@ -950,6 +1024,11 @@ int main(int argc, char **argv) {
         export_future.wait();
     if (load_future.valid())
         load_future.wait();
+    // A dialog worker still blocked in the portal call must finish before
+    // NFD_Quit tears down its dbus connection under it. (The window is
+    // already gone; the user dismisses the orphaned dialog.)
+    if (dialog_future.valid())
+        dialog_future.wait();
 
     if (smoke) {
         double mpv_duration = 0.0;

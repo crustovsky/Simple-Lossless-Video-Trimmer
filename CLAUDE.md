@@ -219,10 +219,10 @@ trim, lazy undo checkpoint on first change, park seeks gated on mpv
 being idle with a guaranteed final seek on release), keyframe ticks, a
 waveform envelope (min/max cached per pixel column against the view),
 and a playhead that holds the seek target until mpv lands (wall-clock
-idle backstop so a superseded seek can't pin it). One deliberate
-divergence from the Python timeline: clicking a segment selects without
-moving the playhead (the ruler strip scrubs), per the Premiere
-convention. Peak extraction runs on a background thread and is
+idle backstop so a superseded seek can't pin it). Clicking the clip
+bar selects the segment under the cursor and jumps the playhead there
+(matching the Python timeline); an edge click only grabs the edge.
+Peak extraction runs on a background thread and is
 cancellable (quitting kills the ffmpeg child via a flag plumbed through
 `run_sink`).
 
