@@ -2,10 +2,12 @@
 
 ## What this is
 
-A C++ / Dear ImGui rewrite of Simple-Lossless-Video-Trimmer (the Python /
-PySide6 app in the sibling repo `../Simple-Lossless-Video-Trimmer`). One
-job: load a long recording, cut it on a single-track timeline, export the
-result losslessly where possible.
+A C++ / Dear ImGui rewrite of the Python / PySide6 original, archived as
+[Simple-Lossless-Video-Trimmer-python](https://github.com/crustovsky/Simple-Lossless-Video-Trimmer-python)
+(a local checkout is expected as the sibling dir
+`../Simple-Lossless-Video-Trimmer`). One job: load a long recording, cut
+it on a single-track timeline, export the result losslessly where
+possible.
 
 This is **not** a video editor. No multi-track, no transitions, no
 compositing, no effects, no titles. If a feature request drifts toward
@@ -49,8 +51,9 @@ arrows frame-step, Shift+arrows 1s, I/O set in/out on the selected segment
 (rejected, not clamped, outside valid range), S razor at playhead, Home/End,
 +/- and scroll zoom, \ zoom to fit, Del/Shift+Del delete/cancel segment,
 Ctrl+Z/Ctrl+Shift+Z undo/redo, G skip-gaps preview, Ctrl+O/S/E open/save/
-export. Segment edges draggable (6px hit zone, clamp on drag, coalesced
-undo step, playhead parks on the trimmed boundary).
+export, F1 shortcut reference. Segment edges draggable (6px hit zone,
+clamp on drag, coalesced undo step, playhead parks on the trimmed
+boundary).
 
 ## Stack
 
@@ -146,22 +149,6 @@ Python app would copy-splice them and risk a silent bad splice).
 `mpv --vo=gpu-next FILE`; the `dmabuf-wayland` VO refuses valid 10-bit HDR
 output (playback-env quirk, not a bad export).
 
-## Spike (do this first, before any porting)
-
-Goal: de-risk the one uncertain integration. One window that:
-1. Opens a file (hardcoded path is fine at first).
-2. mpv renders it into an FBO shown in the ImGui layout; Space toggles
-   pause; arrows frame-step (`frame-step`/`frame-back-step`).
-3. A timeline strip below: full-width bar, playhead from mpv's
-   `time-pos` property, click-to-seek, scroll-to-zoom centred on cursor.
-4. Runs as a native Wayland client with correct fractional scaling on
-   Hyprland (scale the font atlas + style on content-scale change).
-
-If the spike fights the mpv embedding or HiDPI for more than ~2 days,
-stop and reassess; the Python app plus a bundle-pruning pass is the
-fallback. If it feels good, port order: model (+tests) -> cutter (+tests)
--> timeline -> waveform -> polish to parity.
-
 ## Conventions
 
 - Simplicity and readability over cleverness. Keep it flat; no premature
@@ -176,8 +163,10 @@ fallback. If it feels good, port order: model (+tests) -> cutter (+tests)
 
 ## Status
 
-**Spike implemented and smoke-tested** (2026-08-16). `src/main.cpp` is the
-whole spike: GLFW window + ImGui 1.92 (FontScaleDpi for fractional
+**Spike implemented and smoke-tested** (2026-08-16; the spike existed to
+de-risk the mpv-in-ImGui embedding and Hyprland fractional scaling
+before any porting, with the Python app as the fallback if it fought
+back). `src/main.cpp` was the whole spike: GLFW window + ImGui 1.92 (FontScaleDpi for fractional
 scaling), mpv render API into an FBO shown via `ImGui::Image` (redrawn
 only on mpv's update callback or FBO resize), letterboxed video area, and
 a timeline strip with adaptive ruler ticks, scroll-zoom centred on the
@@ -192,8 +181,9 @@ scrub so the UI tracks the mouse even when the video lags.
 
 `--smoke` runs ~180 frames unpaused and prints what mpv reported; verified
 against a generated 30s H.264/AAC clip (video detected, playback advanced
-in real time, clean shutdown). Not yet validated interactively: scrub
-feel, zoom feel, and fractional-scaling crispness on a >1 scale monitor.
+in real time, clean shutdown). Scrub feel, zoom feel, and fractional
+scaling were validated interactively later (2026-08-21 and the v0.2.0
+hand-test pass).
 
 **All UI-free logic is ported and under test** (`trimmer_core` static lib;
 `ctest` or `./build/trimmer_tests`, every Python test case mirrored in
@@ -293,12 +283,12 @@ rendered from the Python repo's single-sourced artwork, see
 binary); the window sets app id / WM class "trimmer" via GLFW 3.4
 hints (guarded, so builds against GLFW 3.3 simply skip them) so the
 desktop icon resolves from the installed entry on Wayland/X11.
-`packaging/PKGBUILD` (AUR, for when the repo goes public; sha256
-pinned on release) was validated with a local makepkg run.
+`packaging/PKGBUILD` (AUR; sha256 pinned at v0.2.0) was validated
+with a local makepkg run.
 `.github/workflows/ci.yml` builds + tests on ubuntu-24.04 against
 system shared libs (matches the AUR build). `release.yml` (v* tags +
 workflow_dispatch; dispatch runs only upload an artifact, a GitHub
-Release appears on tag) ships a **plain static tarball** (user's
+Release appears on tag) ships a **plain static tarball** (the maintainer's
 explicit choice over AppImage): `packaging/build-static-deps.sh`
 builds pinned static glfw/epoxy/ffmpeg-libs/libass/libplacebo/libmpv
 (ffmpeg with `--disable-autodetect` so the feature set never depends
