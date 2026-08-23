@@ -19,9 +19,11 @@ the CPython+PySide6 tax and PyInstaller quirks. Target here: a single
 the Windows port was dropped (no machine to test on); a head start for
 any future contributor is parked on the `windows-port` branch.
 
-**The Python repo is the executable spec.** It stays frozen-ish as the
-reference implementation; diff behavior against it. When this rewrite
-reaches parity it takes over the name and the Python repo gets archived.
+**The Python repo is the executable spec.** It stays frozen as the
+reference implementation; diff behavior against it. Done with v0.2.0:
+this repo took over the GitHub name Simple-Lossless-Video-Trimmer (the
+local checkout dir is still `trimmer-imgui`); the Python repo lives on
+archived as Simple-Lossless-Video-Trimmer-python.
 
 ## Compatibility contract (do not break)
 

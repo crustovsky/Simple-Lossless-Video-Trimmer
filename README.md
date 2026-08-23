@@ -1,11 +1,9 @@
-# trimmer-imgui
+# Simple Lossless Video Trimmer
 
-C++ / Dear ImGui rewrite of [Simple-Lossless-Video-Trimmer](../Simple-Lossless-Video-Trimmer):
-a focused video trimmer. Load a long recording, cut it on a single-track
-timeline, export losslessly where possible.
-
-Working name; if the rewrite reaches parity it takes over the original name
-and the Python repo gets archived with a pointer.
+A focused video trimmer, rewritten in C++ / Dear ImGui from the
+[Python original](https://github.com/crustovsky/Simple-Lossless-Video-Trimmer-python)
+(archived as the reference implementation). Load a long recording, cut
+it on a single-track timeline, export losslessly where possible.
 
 Status: feature-complete against the Python reference on Linux. Load
 (async, cancellable), embedded mpv preview, razor cuts, frame-accurate

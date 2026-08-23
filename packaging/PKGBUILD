@@ -9,7 +9,7 @@ pkgver=0.2.0
 pkgrel=1
 pkgdesc="Focused video trimmer: cut on a single-track timeline, export losslessly where possible"
 arch=(x86_64)
-url="https://github.com/crustovsky/trimmer-imgui"
+url="https://github.com/crustovsky/Simple-Lossless-Video-Trimmer"
 license=(GPL-3.0-or-later)
 # dbus: nativefiledialog-extended's portal backend links libdbus-1 (and
 # needs its headers at build time; Arch doesn't split -dev packages).
@@ -22,7 +22,7 @@ sha256sums=('SKIP')  # pin on release
 prepare() {
   # Configure here: all FetchContent downloads happen at configure time,
   # and build() is expected to work offline.
-  cmake -S "trimmer-imgui-$pkgver" -B build -G Ninja \
+  cmake -S "Simple-Lossless-Video-Trimmer-$pkgver" -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr
 }
