@@ -807,6 +807,36 @@ int main(int argc, char **argv) {
                          ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoBringToFrontOnFocus);
 
+        // Top row: file operations. Editing actions stay in the bottom
+        // row above the timeline, where the eyes are during an edit.
+        ImGui::BeginDisabled(!nfd_ok);
+        if (ImGui::Button("Open..."))
+            pending_dialog = Dialog::Open;
+        ImGui::SetItemTooltip("Open a video (Ctrl+O)");
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!model);
+        if (ImGui::Button("Save"))
+            do_save();
+        ImGui::SetItemTooltip("Save the project sidecar (Ctrl+S)");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!nfd_ok);
+        if (ImGui::Button("Export..."))
+            pending_dialog = Dialog::ExportMerged;
+        ImGui::SetItemTooltip(
+            "Export the kept segments merged into one file (Ctrl+E)");
+        ImGui::SameLine();
+        if (ImGui::Button("Export Separate..."))
+            pending_dialog = Dialog::ExportSeparate;
+        ImGui::SetItemTooltip(
+            "Export each kept segment as its own file (Ctrl+Shift+E)");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Help"))
+            show_help = !show_help;
+        ImGui::SetItemTooltip("Keyboard and mouse reference (F1)");
+
         // The bottom block: toolbar, status line, timeline widget.
         float tl_h = Timeline::height() +
                      ImGui::GetTextLineHeightWithSpacing() +
@@ -878,15 +908,22 @@ int main(int argc, char **argv) {
             announce_skip();
         ImGui::SetItemTooltip(
             "Preview the cut: playback hops over discarded gaps (G)");
-        ImGui::SameLine();
-        if (ImGui::Button("Save"))
-            do_save();
-        ImGui::SetItemTooltip("Save the project sidecar (Ctrl+S)");
         ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (ImGui::Button("Help"))
-            show_help = !show_help;
-        ImGui::SetItemTooltip("Keyboard and mouse reference (F1)");
+        // Shuttle indicator: J/K/L direction and speed. The video gives
+        // no cue at a glance, and reverse at 8x looks a lot like forward
+        // at 8x when the content is repetitive.
+        // (also hidden when mpv paused itself, e.g. at EOF)
+        if (model && shuttle_dir != 0 && !paused) {
+            char shuttle_buf[16];
+            std::snprintf(shuttle_buf, sizeof shuttle_buf, "%s %gx",
+                          shuttle_dir < 0 ? "<<" : ">>", shuttle_speed);
+            ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "%s",
+                               shuttle_buf);
+            ImGui::SetItemTooltip(
+                "Shuttle: J again = faster back, L again = faster "
+                "forward, K or Space = stop");
+            ImGui::SameLine();
+        }
         // Persistent VFR indicator: the status string is transient (any
         // action feedback overwrites it), and drifting cuts deserve a
         // notice that survives the session.

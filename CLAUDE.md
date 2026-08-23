@@ -247,7 +247,13 @@ hand-test session (2026-08-23): Help button + F1 shortcut reference
 dialog (sidecars restore by opening the video, matching the Python
 app), a "Restored edits from sidecar." status on load, and failure
 statuses drawn in red (all status text goes through one set_status
-helper carrying an error flag).
+helper carrying an error flag), a shuttle direction/speed indicator
+(<< 4x) next to the status while J/L shuttling, the toolbar split
+into a top file-operations row (Open/Save/Export/Export Separate/
+Help) and a bottom editing-actions row, and scrub seeks gated on mpv
+being idle so the newest drag target wins instead of queueing behind
+slow decodes (the old flood read as ~1 fps scrubbing on long-GOP
+sources).
 
 **Export is in** (`main.cpp` + nativefiledialog-extended v1.2.1 via
 FetchContent, portal-backed on Linux, `NFD_PORTAL=ON`): Ctrl+E merged

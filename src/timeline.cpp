@@ -131,8 +131,17 @@ void Timeline::draw(Model &m, mpv_handle *mpv, const std::vector<double> &kfs,
         if (scrubbing_ &&
             (last_seek_ < 0 ||
              std::abs(t - last_seek_) / span * w >= 1.0)) {  // moved >= 1px
-            mpv_seek(mpv, t, "absolute+keyframes");
-            last_seek_ = t;
+            // Gate on mpv being idle so the newest target wins:
+            // unconditional seeks queue up behind slow decodes and the
+            // picture lags the mouse in bursts (whole seconds on long
+            // GOPs). Skipped targets are fine; the drag re-lands here
+            // every frame and the release below seeks exactly.
+            int seeking = 0;
+            mpv_get_property(mpv, "seeking", MPV_FORMAT_FLAG, &seeking);
+            if (!seeking) {
+                mpv_seek(mpv, t, "absolute+keyframes");
+                last_seek_ = t;
+            }
         }
     } else if (drag_t_ >= 0) {
         if (scrubbing_) {
