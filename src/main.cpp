@@ -283,7 +283,7 @@ int main(int argc, char **argv) {
         shuttle_dir = 0;
         shuttle_speed = 1.0;
         mpv_set_property(mpv, "speed", MPV_FORMAT_DOUBLE, &shuttle_speed);
-        mpv_set_property_string(mpv, "play-dir", "+");
+        mpv_set_property_string(mpv, "play-direction", "+");
     };
     auto set_paused = [&](bool p) {
         reset_shuttle();
@@ -299,7 +299,7 @@ int main(int argc, char **argv) {
             shuttle_speed = 1.0;
         }
         mpv_set_property(mpv, "speed", MPV_FORMAT_DOUBLE, &shuttle_speed);
-        mpv_set_property_string(mpv, "play-dir", dir < 0 ? "-" : "+");
+        mpv_set_property_string(mpv, "play-direction", dir < 0 ? "-" : "+");
         int flag = 0;
         mpv_set_property(mpv, "pause", MPV_FORMAT_FLAG, &flag);
     };
