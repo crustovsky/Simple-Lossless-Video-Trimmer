@@ -21,11 +21,15 @@ list is only what needs human eyes and hands.
 - [ ] Ctrl+O with unsaved edits: discard-changes modal; cancel keeps
       the current session intact.
 - [ ] A VFR file shows the [VFR] indicator and the load warning.
-- [ ] An unsupported-codec file fails loudly with a readable message.
+- [ ] An unsupported-codec file (e.g. VP9/Opus) loads and previews fine
+      (parity with the Python app; only TS-carriable codecs export), and
+      exporting it fails loudly with a message naming the codec.
 
 ## Playback and keys
 
 - [ ] Space, K, J/L shuttle ramp (1x-2x-4x-8x, K/Space reset).
+- [ ] F1 / the Help button toggle the shortcut reference; it stays
+      usable while editing.
 - [ ] Arrows frame-step both ways; Shift+arrows jump 1s; Home/End.
 - [ ] G skip-gaps: hops gaps during forward play, reverse shuttle hops
       backwards, pauses when running out of kept material.

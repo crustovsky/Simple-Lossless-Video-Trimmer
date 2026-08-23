@@ -260,6 +260,8 @@ int main(int argc, char **argv) {
     int shuttle_dir = 0;       // 0 = not shuttling; -1/+1 while J/L active
     double shuttle_speed = 1.0;
     std::string status;        // last action feedback (rejects, saves)
+    bool status_error = false;  // failures draw the status in red
+    bool show_help = false;    // F1 / Help button: shortcut reference
     std::string base_name;     // loaded file's name; empty before a load
     int title_dirty = -1;  // model.dirty the window title last reflected
 
@@ -297,6 +299,13 @@ int main(int argc, char **argv) {
         mpv_set_property(mpv, "pause", MPV_FORMAT_FLAG, &flag);
     };
 
+    // Everything user-facing lands in the status strip through here;
+    // failures are flagged so they render in red.
+    auto set_status = [&](std::string msg, bool error = false) {
+        status = std::move(msg);
+        status_error = error;
+    };
+
     // Segment actions, shared by the keyboard and the toolbar buttons.
     // All callers are gated on a loaded model.
     auto do_split = [&](int f) {
@@ -304,38 +313,38 @@ int main(int argc, char **argv) {
         // over (not just the selected one), so it works while playing.
         if (std::optional<int> idx = model->segment_at(f)) {
             if (!model->split(*idx, f))
-                status = "Already a boundary here, nothing to cut.";
+                set_status("Already a boundary here, nothing to cut.");
         } else {
-            status = "Playhead is in a discarded gap, nothing to cut.";
+            set_status("Playhead is in a discarded gap, nothing to cut.");
         }
     };
     auto do_set_in = [&](int f) {
         if (!model->set_in(model->selected, f))
-            status = "In point must be inside the selected segment.";
+            set_status("In point must be inside the selected segment.");
     };
     auto do_set_out = [&](int f) {
         if (!model->set_out(model->selected, f))
-            status = "Out point must be inside the selected segment.";
+            set_status("Out point must be inside the selected segment.");
     };
     auto do_cancel = [&] {
         if (!model->merge(model->selected))
-            status = "Only one segment, nothing to cancel.";
+            set_status("Only one segment, nothing to cancel.");
     };
     auto do_delete = [&] {
         if (!model->delete_segment(model->selected))
-            status = "Can't delete the last remaining segment.";
+            set_status("Can't delete the last remaining segment.");
     };
     auto do_save = [&] {
         try {
             std::string p = model->save();
-            status =
-                "Saved " + std::filesystem::path(p).filename().string();
+            set_status("Saved " +
+                       std::filesystem::path(p).filename().string());
         } catch (const std::exception &e) {
-            status = e.what();
+            set_status(e.what(), true);
         }
     };
     auto announce_skip = [&] {
-        status = skip_gaps ? "Skip gaps: on" : "Skip gaps: off";
+        set_status(skip_gaps ? "Skip gaps: on" : "Skip gaps: off");
     };
 
     // --- export: dialog on the UI thread, render on a worker ------------
@@ -413,7 +422,8 @@ int main(int argc, char **argv) {
         if (kind == Dialog::None || dialog_future.valid())
             return;  // one dialog at a time
         if (!nfd_ok) {
-            status = "File dialogs unavailable (NFD failed to initialize).";
+            set_status("File dialogs unavailable (NFD failed to initialize).",
+                   true);
             return;
         }
         if (kind == Dialog::Open) {
@@ -440,9 +450,16 @@ int main(int argc, char **argv) {
                 o.kind = kind;
                 nfdchar_t *out = nullptr;
                 switch (kind) {
-                case Dialog::Open:
-                    o.res = NFD_OpenDialog(&out, nullptr, 0, nullptr);
+                case Dialog::Open: {
+                    // Same list as the Python app's open dialog; the portal
+                    // adds an all-files option by itself. Keeps project
+                    // .json sidecars out of sight: they are restored by
+                    // opening the video, never opened directly.
+                    nfdfilteritem_t filter[] = {
+                        {"Video files", "mp4,mkv,mov,webm,avi"}};
+                    o.res = NFD_OpenDialog(&out, filter, 1, nullptr);
                     break;
+                }
                 case Dialog::ExportMerged:
                     o.res = NFD_SaveDialog(&out, nullptr, 0, def_dir,
                                            suggested.c_str());
@@ -479,25 +496,26 @@ int main(int argc, char **argv) {
 
     auto finish_load = [&](LoadResult res) {
         if (res.cancelled) {
-            status = "Load cancelled.";
+            set_status("Load cancelled.");
             return;
         }
         if (!res.error.empty()) {
             if (smoke)
                 die(res.error.c_str());  // smoke must fail, not limp
             std::fprintf(stderr, "trimmer: %s\n", res.error.c_str());
-            status = "Load failed: " + res.error;
+            set_status("Load failed: " + res.error, true);
             return;
         }
         vinfo = res.vinfo;
         kfs = std::move(res.kfs);
         model.emplace(loading_path, vinfo.fps, vinfo.total_frames);
         try {
-            model->load_sidecar();
+            if (model->load_sidecar())
+                set_status("Restored edits from sidecar.");
         } catch (const std::exception &e) {
             std::fprintf(stderr, "trimmer: %s (ignoring sidecar)\n",
                          e.what());
-            status = e.what();
+            set_status(e.what(), true);
         }
         if (vinfo.vfr)
             std::fprintf(stderr, "trimmer: warning: %s\n", VFR_WARNING);
@@ -530,12 +548,12 @@ int main(int argc, char **argv) {
 
     auto finish_dialog = [&](DialogOutcome o) {
         if (o.res == NFD_ERROR) {
-            status = "File dialog failed: " + o.path;
+            set_status("File dialog failed: " + o.path, true);
             return;
         }
         if (o.res != NFD_OKAY) {  // cancelled
             if (o.kind == Dialog::Open && !model)
-                status = NO_FILE_HINT;
+                set_status(NO_FILE_HINT);
             return;
         }
         std::error_code ec;
@@ -556,7 +574,7 @@ int main(int argc, char **argv) {
             // The render runs ffmpeg with -y; the source must never be a
             // target or it is destroyed.
             if (std::filesystem::equivalent(target, model->source, ec)) {
-                status = "Refusing to overwrite the source file.";
+                set_status("Refusing to overwrite the source file.", true);
                 return;
             }
             start_export(true, std::move(target));
@@ -571,7 +589,7 @@ int main(int argc, char **argv) {
                      model->source, static_cast<int>(model->segments.size()),
                      o.path)) {
                 if (std::filesystem::equivalent(p, model->source, ec)) {
-                    status = "Refusing to overwrite the source file.";
+                    set_status("Refusing to overwrite the source file.", true);
                     return;
                 }
                 if (std::filesystem::exists(p, ec))
@@ -694,6 +712,10 @@ int main(int argc, char **argv) {
         if (!io.WantTextInput && !modal_up && io.KeyCtrl &&
             ImGui::IsKeyPressed(ImGuiKey_O, false))
             pending_dialog = Dialog::Open;
+        // F1 toggles the shortcut reference; harmless anytime.
+        if (!io.WantTextInput && !modal_up &&
+            ImGui::IsKeyPressed(ImGuiKey_F1, false))
+            show_help = !show_help;
         // Keys are also inert during a live timeline gesture: a split,
         // delete, or undo would shift segment indices under an in-flight
         // edge drag, which would silently keep trimming a different
@@ -706,12 +728,12 @@ int main(int argc, char **argv) {
             // must both fire, not drop the later one.
             if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false) && !shift) {
                 if (!model->undo())
-                    status = "Nothing to undo.";
+                    set_status("Nothing to undo.");
             }
             if (ctrl && ((ImGui::IsKeyPressed(ImGuiKey_Z, false) && shift) ||
                          ImGui::IsKeyPressed(ImGuiKey_Y, false))) {
                 if (!model->redo())
-                    status = "Nothing to redo.";
+                    set_status("Nothing to redo.");
             }
             if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
                 do_save();
@@ -861,6 +883,10 @@ int main(int argc, char **argv) {
             do_save();
         ImGui::SetItemTooltip("Save the project sidecar (Ctrl+S)");
         ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Help"))
+            show_help = !show_help;
+        ImGui::SetItemTooltip("Keyboard and mouse reference (F1)");
         // Persistent VFR indicator: the status string is transient (any
         // action feedback overwrites it), and drifting cuts deserve a
         // notice that survives the session.
@@ -869,12 +895,72 @@ int main(int argc, char **argv) {
             ImGui::SetItemTooltip("%s", VFR_WARNING);
             ImGui::SameLine();
         }
-        ImGui::TextUnformatted(status.c_str());
+        if (status_error)
+            ImGui::TextColored(ImVec4(0.95f, 0.4f, 0.35f, 1.0f), "%s",
+                               status.c_str());
+        else
+            ImGui::TextUnformatted(status.c_str());
         if (model)
             timeline.draw(*model, mpv, kfs, peaks ? &*peaks : nullptr,
                           time_pos);
         else if (!load_future.valid())
             ImGui::TextDisabled("%s", NO_FILE_HINT);
+
+        // Shortcut reference: a floating window, not a modal, so it can
+        // stay open next to the timeline while learning the keys.
+        if (show_help) {
+            if (ImGui::Begin("Help", &show_help,
+                             ImGuiWindowFlags_AlwaysAutoResize)) {
+                struct Item {
+                    const char *keys, *what;
+                };
+                auto section = [](const char *name,
+                                  std::initializer_list<Item> items) {
+                    ImGui::SeparatorText(name);
+                    if (ImGui::BeginTable(name, 2,
+                                          ImGuiTableFlags_SizingFixedFit)) {
+                        for (const Item &it : items) {
+                            ImGui::TableNextRow();
+                            ImGui::TableNextColumn();
+                            ImGui::TextUnformatted(it.keys);
+                            ImGui::TableNextColumn();
+                            ImGui::TextUnformatted(it.what);
+                        }
+                        ImGui::EndTable();
+                    }
+                };
+                section("Playback",
+                        {{"Space", "Play / pause"},
+                         {"J / K / L", "Shuttle back / pause / forward "
+                                       "(again: 2x, 4x, 8x)"},
+                         {"Left / Right", "Step one frame"},
+                         {"Shift+Left / Right", "Jump one second"},
+                         {"Home / End", "Jump to start / end"},
+                         {"G", "Skip-gaps preview on / off"}});
+                section("Editing",
+                        {{"S", "Razor split at the playhead"},
+                         {"I / O", "Set in / out of the selected segment"},
+                         {"Del", "Delete the selected segment"},
+                         {"Shift+Del",
+                          "Cancel the segment (merge into a neighbour)"},
+                         {"Ctrl+Z", "Undo"},
+                         {"Ctrl+Shift+Z / Ctrl+Y", "Redo"}});
+                section("Timeline",
+                        {{"+ / -", "Zoom in / out"},
+                         {"Scroll", "Zoom at the cursor"},
+                         {"\\", "Zoom to fit"},
+                         {"Click ruler", "Seek (drag to scrub)"},
+                         {"Click clip bar", "Select segment, jump there"},
+                         {"Drag segment edge", "Trim its in / out point"}});
+                section("Files",
+                        {{"Ctrl+O", "Open a video"},
+                         {"Ctrl+S", "Save the project sidecar"},
+                         {"Ctrl+E", "Export merged"},
+                         {"Ctrl+Shift+E", "Export separate files"},
+                         {"F1", "This reference"}});
+            }
+            ImGui::End();
+        }
 
         // Native dialog in flight: the portal dialog is its own window, so
         // keep rendering (and answering compositor pings) behind a modal
@@ -923,7 +1009,9 @@ int main(int argc, char **argv) {
                 ImGui::EndDisabled();
                 if (export_future.wait_for(std::chrono::seconds(0)) ==
                     std::future_status::ready) {
-                    status = export_future.get();
+                    std::string result = export_future.get();
+                    set_status(result,
+                               result.rfind("Export failed", 0) == 0);
                     ImGui::CloseCurrentPopup();
                 }
                 ImGui::EndPopup();

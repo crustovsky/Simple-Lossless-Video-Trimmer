@@ -241,7 +241,13 @@ status strip above the timeline surfaces rejects and saves.
 **Toolbar + chrome are in** (`main.cpp`): Cut / Set In / Set Out /
 Cancel Segment / Delete Segment / Skip Gaps / Save buttons sharing the
 keyboard's action lambdas, tooltips with shortcuts, window-title dirty
-marker, persistent [VFR] indicator, minimum window size.
+marker, persistent [VFR] indicator, minimum window size. From the
+hand-test session (2026-08-23): Help button + F1 shortcut reference
+(floating window, not a modal), video-extension filter on the open
+dialog (sidecars restore by opening the video, matching the Python
+app), a "Restored edits from sidecar." status on load, and failure
+statuses drawn in red (all status text goes through one set_status
+helper carrying an error flag).
 
 **Export is in** (`main.cpp` + nativefiledialog-extended v1.2.1 via
 FetchContent, portal-backed on Linux, `NFD_PORTAL=ON`): Ctrl+E merged
