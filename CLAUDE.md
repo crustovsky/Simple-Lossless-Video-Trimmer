@@ -333,6 +333,18 @@ Hyprland monitors signed off (fixed along the way: double UI scaling,
 frozen-app warning during dialogs, vertically mirrored video,
 clip-bar click-to-jump).
 
-**Remaining**: one full pass of TESTING.md (the final hand-test
-checklist), then the release steps at its end: tag v0.2.0, pin the
-PKGBUILD sha256, flip the repo public, AUR.
+**v0.2.0 released** (2026-08-23): full TESTING.md pass done as a joint
+hand-test session (every export type verified frame-exact, including
+against burnt-in frame counters; sidecar cross-checked byte-identical
+with the Python app both ways). Tagged on 9cfe6ba, release tarball
+published and verified (smoke + decoy-PATH on the downloaded asset).
+Repo renamed trimmer-imgui -> Simple-Lossless-Video-Trimmer and flipped
+public; the Python repo is public and archived as
+Simple-Lossless-Video-Trimmer-python with a reference README. PKGBUILD
+sha256 pinned from the public tag tarball, validated with a local
+makepkg run.
+
+**Remaining**: submit the PKGBUILD to the AUR (generate .SRCINFO, push
+to ssh://aur@aur.archlinux.org/simple-lossless-video-trimmer.git; needs
+the AUR account SSH key). Optional: clean-chroot makepkg (devtools) as
+belt and braces.
