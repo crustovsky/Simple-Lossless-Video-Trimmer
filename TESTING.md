@@ -89,7 +89,9 @@ list is only what needs human eyes and hands.
 2. `git tag v0.2.0 && git push origin v0.2.0`; release.yml publishes the
    static tarball on the GitHub Release.
 3. Download the release tarball, test on a machine without dev packages.
-4. Pin `sha256sums` in packaging/PKGBUILD from the release tarball,
-   `makepkg` in a clean chroot, commit.
-5. Flip the repo public; submit the PKGBUILD to the AUR.
+4. Flip the repo public (the source-tarball URL the PKGBUILD pins does
+   not exist while the repo is private).
+5. Pin `sha256sums` in packaging/PKGBUILD from the public source
+   tarball, `makepkg` (clean chroot if devtools available), commit;
+   submit the PKGBUILD to the AUR.
 6. Point the Python repo's README here and archive it once parity holds.

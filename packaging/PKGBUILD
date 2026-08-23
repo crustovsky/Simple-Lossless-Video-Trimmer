@@ -17,7 +17,7 @@ depends=(glfw mpv libepoxy ffmpeg dbus hicolor-icon-theme)
 # git: CMake FetchContent clones imgui/Catch2/NFD at configure time.
 makedepends=(cmake ninja git)
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')  # pin on release
+sha256sums=('bc43d4468163c00f9afea242a8f9875e217bbab3249b6a44e57ac9fcfa953696')
 
 prepare() {
   # Configure here: all FetchContent downloads happen at configure time,
