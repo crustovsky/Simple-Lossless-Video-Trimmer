@@ -319,6 +319,13 @@ platform branches, ~30% of the total effort. Its WIP commit message
 lists the seven confirmed review findings to fix before it could merge;
 a UTF-8 active-code-page manifest, a windres icon resource, a Windows
 CI job, and the whole build/packaging story were never started.
+Rebase warning (the branch base is pre-v0.2.0, 20 commits behind at
+release): the branch splits subprocess.cpp into _posix/_win engines,
+and its POSIX copy predates three fixes that landed on main afterwards
+and must be carried into the split, not lost in conflict resolution:
+the O_CLOEXEC pipe rework in subprocess.cpp (cross-thread fork/fd
+race), the MPEG-1/2 encoder mapping + cancellable concat in
+cutter.cpp, and the .peaks size validation in waveform.cpp.
 
 **Review sweep done** (2026-08-21): four parallel reviewers over the
 full tree, findings verified and fixed in one commit: subprocess pipe
