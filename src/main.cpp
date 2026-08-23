@@ -162,6 +162,11 @@ int main(int argc, char **argv) {
     std::future<LoadResult> load_future;
     std::string loading_path;
     std::string loading_name;  // its filename, for the modal and the title
+    std::string last_open_dir;  // open dialog reopens where the last
+                                // successful load came from
+    std::string last_export_dir;  // export dialogs reopen at the last
+                                  // export destination (source dir until
+                                  // the first export)
 
     glfwSetErrorCallback([](int err, const char *desc) {
         std::fprintf(stderr, "glfw: error %d: %s\n", err, desc);
@@ -435,9 +440,12 @@ int main(int argc, char **argv) {
         std::string src_dir, suggested;
         if (kind != Dialog::Open) {
             std::filesystem::path src(model->source);
-            src_dir = src.parent_path().string();
+            src_dir = last_export_dir.empty() ? src.parent_path().string()
+                                              : last_export_dir;
             suggested =
                 src.stem().string() + "_trimmed" + src.extension().string();
+        } else {
+            src_dir = last_open_dir;  // reopen where the last load was
         }
         dialog_future = std::async(
             std::launch::async, [kind, src_dir, suggested] {
@@ -457,7 +465,7 @@ int main(int argc, char **argv) {
                     // opening the video, never opened directly.
                     nfdfilteritem_t filter[] = {
                         {"Video files", "mp4,mkv,mov,webm,avi"}};
-                    o.res = NFD_OpenDialog(&out, filter, 1, nullptr);
+                    o.res = NFD_OpenDialog(&out, filter, 1, def_dir);
                     break;
                 }
                 case Dialog::ExportMerged:
@@ -520,6 +528,9 @@ int main(int argc, char **argv) {
         if (vinfo.vfr)
             std::fprintf(stderr, "trimmer: warning: %s\n", VFR_WARNING);
         base_name = loading_name;
+        last_open_dir = std::filesystem::path(loading_path)
+                            .parent_path()
+                            .string();
         title_dirty = -1;       // window title picks up the new name
         timeline = Timeline();  // fresh view for the new source
         const char *cmd[] = {"loadfile", model->source.c_str(), nullptr};
@@ -547,6 +558,12 @@ int main(int argc, char **argv) {
     };
 
     auto finish_dialog = [&](DialogOutcome o) {
+        // Closing the portal dialog with Esc or the titlebar X reports
+        // portal response 2 ("ended some other way"), which NFD maps to
+        // an error; it is a cancel in every practical sense.
+        if (o.res == NFD_ERROR &&
+            o.path.find("response code 2") != std::string::npos)
+            o.res = NFD_CANCEL;
         if (o.res == NFD_ERROR) {
             set_status("File dialog failed: " + o.path, true);
             return;
@@ -577,10 +594,13 @@ int main(int argc, char **argv) {
                 set_status("Refusing to overwrite the source file.", true);
                 return;
             }
+            last_export_dir =
+                std::filesystem::path(target).parent_path().string();
             start_export(true, std::move(target));
             break;
         }
         case Dialog::ExportSeparate: {
+            last_export_dir = o.path;
             // The save dialog confirms overwrites for the merged file; do
             // the same for the per-segment names, and refuse if one of
             // them is the source itself (a source named *_NNN).
@@ -1085,6 +1105,22 @@ int main(int argc, char **argv) {
             if (ImGui::BeginPopupModal("Discard changes?", nullptr,
                                        ImGuiWindowFlags_AlwaysAutoResize)) {
                 ImGui::Text("%s has unsaved edits.", base_name.c_str());
+                if (ImGui::Button("Save and open")) {
+                    try {
+                        std::string p = model->save();
+                        set_status(
+                            "Saved " +
+                            std::filesystem::path(p).filename().string());
+                        begin_load(std::move(pending_open_path));
+                    } catch (const std::exception &e) {
+                        // Save failed: stay on the current session rather
+                        // than silently dropping the edits it holds.
+                        set_status(e.what(), true);
+                    }
+                    pending_open_path.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
                 if (ImGui::Button("Discard and open")) {
                     begin_load(std::move(pending_open_path));
                     pending_open_path.clear();
