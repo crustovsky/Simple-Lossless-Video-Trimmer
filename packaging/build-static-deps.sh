@@ -39,7 +39,7 @@ mkdir -p "$WORK"
 
 fetch() {  # fetch <url> -> extracted dir name printed by tar
     local url="$1" tarball="$WORK/${1##*/}"
-    [ -f "$tarball" ] || curl -fsSL -o "$tarball" "$url"
+    [ -f "$tarball" ] || curl -fsSL --retry 3 --retry-all-errors -o "$tarball" "$url"
     tar -xf "$tarball" -C "$WORK"
 }
 

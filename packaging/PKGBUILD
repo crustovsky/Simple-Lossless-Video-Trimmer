@@ -1,6 +1,6 @@
 # Maintainer: Michal Skorupka <michal@skorupka.me>
 pkgname=simple-lossless-video-trimmer
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc="Focused video trimmer: cut on a single-track timeline, export losslessly where possible"
 arch=('x86_64')
@@ -24,7 +24,7 @@ source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         "nlohmann-json-$_json.tar.xz::https://github.com/nlohmann/json/releases/download/v$_json/json.tar.xz"
         "catch2-$_catch2.tar.gz::https://github.com/catchorg/Catch2/archive/refs/tags/v$_catch2.tar.gz"
         "nfd-$_nfd.tar.gz::https://github.com/btzy/nativefiledialog-extended/archive/refs/tags/v$_nfd.tar.gz")
-sha256sums=('bc43d4468163c00f9afea242a8f9875e217bbab3249b6a44e57ac9fcfa953696'
+sha256sums=('20dc0e3efc2d4150be6c79a734cb7c891105b1cc24931300e1ec6a50efd9c7cf'
             '42250c45df2736bcef867ae4ff404d138e5135cd36466c63143b1ea3b1c81091'
             'd6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d'
             'c991b247a1a0d7bb9c39aa35faf0fe9e19764213f28ffba3109388e62ee0269c'

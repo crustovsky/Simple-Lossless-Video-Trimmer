@@ -411,8 +411,18 @@ carries a 1-2 frame (20-40 ms) audio overlap. mp4/mkv muxers absorb it;
 a `.ts` output keeps the non-monotonic timestamps (players cope,
 `ffmpeg -f null` warns). No drift accumulates.
 
-**Remaining**: tag the release carrying the review fixes, pin its
-sha256 in `packaging/PKGBUILD`, then submit to the AUR following the
-aur-c64uv / aur-superfar pattern (sibling clone `../aur-simple-lossless-video-trimmer`,
-copy the PKGBUILD, `makepkg --printsrcinfo > .SRCINFO`, commit; the
-maintainer runs the push, the AUR key has a passphrase).
+**v0.2.1 released** (2026-11-30): PR #20 merged, tagged, release
+tarball published and smoke-tested (bundled ffmpeg n9.0.2). PKGBUILD
+pinned to the v0.2.1 tarball and built with the network unshared
+(tests included), namcap clean apart from the two exec-only deps. The
+AUR repo is prepared in the sibling dir
+`../aur-simple-lossless-video-trimmer` (PKGBUILD + .SRCINFO, branch
+master, remote ssh://aur@aur.archlinux.org/simple-lossless-video-trimmer.git),
+same layout as aur-c64uv / aur-superfar; the maintainer runs the push
+(the AUR key has a passphrase). Not hand-tested before the tag: the
+close prompt, the merged-export overwrite modal, dialogs on NFD 1.3.0.
+
+**Per release**: bump the version in CMakeLists.txt, tag, wait for
+release.yml, pin the tag tarball's sha256 in `packaging/PKGBUILD`,
+`makepkg -f` + namcap in a scratch dir, copy the PKGBUILD to the AUR
+clone, `makepkg --printsrcinfo > .SRCINFO`, commit there.
