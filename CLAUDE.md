@@ -141,9 +141,11 @@ inside.
    by 3/23s when the stream has B-frames, and a stream copy then starts
    a whole GOP early: right frame count, wrong frames. Each copy part
    first sends one packet through `-copyts -f framecrc` and reads back
-   where it landed; the plain target and the backed-off one are tried,
-   and a body with no provably exact seek is re-encoded instead
-   (`verified_copy_seek`). Never model ffmpeg's seek rules by container.
+   where it landed; a few targets from the keyframe to half a second
+   past it are tried (the back-off is 3/23s in ffmpeg 9, about a frame
+   more in 6 and 7), and a body with no provably exact seek is
+   re-encoded instead (`verified_copy_seek`). Never model ffmpeg's seek
+   rules by container or version.
 8. **MPEG-TS and MPEG-PS sources are refused** (`seeks_imprecisely`,
    message suggests a remux to mkv, also shown at load). They have no
    seek index, so re-encoded parts start on the next keyframe and

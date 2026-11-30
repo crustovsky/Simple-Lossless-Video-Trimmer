@@ -218,15 +218,19 @@ std::optional<double> copy_landing(const std::string &source, double seek,
 // "a keyframe near here": for containers that don't seek by PTS (Matroska)
 // ffmpeg backs the target off by 3/23s when the stream has B-frames, and
 // the copy then starts a whole GOP early: right frame count, wrong
-// frames. Rather than model ffmpeg's seek rules per container and
-// version, try the plain target and the backed-off one and keep whichever
-// provably lands on the keyframe.
+// frames. The back-off also differs by release (3/23s in ffmpeg 9, about
+// a frame more in 6 and 7). Rather than model ffmpeg's seek rules per
+// container and version, try a few targets from the keyframe itself to
+// half a second past it and keep the first that provably lands on it. A
+// target that overshoots into the next GOP fails the check like any
+// other.
 std::optional<double> verified_copy_seek(const std::string &source,
                                          const Part &part,
                                          const VideoInfo &info,
                                          const std::atomic<bool> *cancel) {
     const double want = part.start + info.video_start;
-    for (double seek : {part.start, part.start + 3.0 / 23.0 + 0.001}) {
+    for (double past : {0.0, 3.0 / 23.0 + 0.001, 0.2, 0.3, 0.5}) {
+        const double seek = part.start + past;
         std::optional<double> pts = copy_landing(source, seek, cancel);
         if (pts && std::abs(*pts - want) < 0.5 / info.fps)
             return seek;
