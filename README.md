@@ -5,6 +5,8 @@ A focused video trimmer, rewritten in C++ / Dear ImGui from the
 (archived as the reference implementation). Load a long recording, cut
 it on a single-track timeline, export losslessly where possible.
 
+![The trimmer with a 43-minute recording loaded: video preview, toolbar, and a timeline with four kept segments over the waveform](docs/screenshot.png)
+
 Status: feature-complete against the Python reference on Linux. Load
 (async, cancellable), embedded mpv preview, razor cuts, frame-accurate
 in/out trimming, waveform, skip-gaps preview, undo/redo, JSON sidecar
