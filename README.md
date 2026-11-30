@@ -31,7 +31,24 @@ ffmpeg/ffprobe are runtime dependencies, resolved from `PATH` (or
 `TRIMMER_FFMPEG` / `TRIMMER_FFPROBE` overrides).
 
 Tests: `ctest --test-dir build` (model, cutter planning, waveform; the
-frame-exactness guards ported from the Python suite).
+frame-exactness guards ported from the Python suite), plus `export_e2e`,
+which cuts generated clips with the installed ffmpeg and checks every
+exported frame against the source (skipped when ffmpeg lacks
+libx264/libx265).
+
+## Supported sources
+
+Video H.264, HEVC or MPEG-1/2 with AAC, AC-3, E-AC-3, MP3 or MP2 audio,
+in mp4, mov or mkv. Constant frame rate is assumed (a VFR file loads
+with a warning). Exports carry the first video stream and the audio;
+subtitle and data tracks are left out, and the app says so at load.
+
+MPEG-TS and MPEG-PS recordings (`.ts`, `.m2ts`, `.mpg`) are refused:
+ffmpeg cannot seek them frame-exactly. Remux first, which is lossless
+and takes seconds: `ffmpeg -i in.ts -c copy out.mkv`.
+
+Open-GOP sources and MPEG-1/2 video re-encode each kept segment whole
+instead of stream-copying the middle.
 
 ## Install
 
