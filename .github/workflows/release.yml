@@ -37,11 +37,22 @@ jobs:
           PKG_CONFIG_PATH="$PWD/build/static-deps/lib/pkgconfig" \
             cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRIMMER_STATIC_DEPS=ON
           cmake --build build
-          ctest --test-dir build --output-on-failure
+          ctest --test-dir build --output-on-failure -E export_e2e
       - name: Fetch static ffmpeg
+        # A pinned release-branch build, not "master-latest": the export
+        # depends on ffmpeg's exact seek and trace behaviour, so the
+        # bundled one must be a version the test suite ran against.
+        # Monthly autobuilds stay available for about two years.
+        env:
+          FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-linux64-gpl-9.0.tar.xz
+          FFMPEG_SHA256: 73e29a56974ae5a651133a04584c7483b21afe941e17dc91d79814a758b608d3
         run: |
-          curl -fsSL -o ffmpeg.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-linux64-gpl.tar.xz
+          curl -fsSL -o ffmpeg.tar.xz "$FFMPEG_URL"
+          echo "$FFMPEG_SHA256  ffmpeg.tar.xz" | sha256sum -c -
           tar -xf ffmpeg.tar.xz --strip-components=2 --wildcards "*/bin/ffmpeg" "*/bin/ffprobe"
+      - name: Export test against the bundled ffmpeg
+        run: TRIMMER_FFMPEG="$PWD/ffmpeg" TRIMMER_FFPROBE="$PWD/ffprobe"
+          ./tests/e2e.sh build/trimmer_e2e "$PWD/build/e2e-bundled"
       - name: Package tarball
         run: |
           NAME="trimmer-${GITHUB_REF_NAME#v}-linux-x86_64"

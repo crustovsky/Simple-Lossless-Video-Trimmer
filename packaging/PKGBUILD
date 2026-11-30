@@ -1,37 +1,48 @@
 # Maintainer: Michal Skorupka <michal@skorupka.me>
-#
-# For the AUR once the repo is public and a release is tagged. Build deps
-# beyond the source tarball (Dear ImGui, nlohmann-json, Catch2, NFD) are
-# pinned in CMakeLists.txt and fetched by CMake at configure time.
-
 pkgname=simple-lossless-video-trimmer
 pkgver=0.2.0
 pkgrel=1
 pkgdesc="Focused video trimmer: cut on a single-track timeline, export losslessly where possible"
-arch=(x86_64)
+arch=('x86_64')
 url="https://github.com/crustovsky/Simple-Lossless-Video-Trimmer"
-license=(GPL-3.0-or-later)
-# dbus: nativefiledialog-extended's portal backend links libdbus-1 (and
-# needs its headers at build time; Arch doesn't split -dev packages).
-depends=(glfw mpv libepoxy ffmpeg dbus hicolor-icon-theme)
-# git: CMake FetchContent clones imgui/Catch2/NFD at configure time.
-makedepends=(cmake ninja git)
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('bc43d4468163c00f9afea242a8f9875e217bbab3249b6a44e57ac9fcfa953696')
-
-prepare() {
-  # Configure here: all FetchContent downloads happen at configure time,
-  # and build() is expected to work offline.
-  cmake -S "Simple-Lossless-Video-Trimmer-$pkgver" -B build -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX=/usr
-}
+license=('GPL-3.0-or-later')
+# ffmpeg: ffmpeg/ffprobe run as subprocesses (probe, scans, export).
+# dbus + xdg-desktop-portal: the open/save dialogs go through the portal;
+# without one there is no way to pick an export target.
+depends=('glfw' 'mpv' 'libepoxy' 'libglvnd' 'ffmpeg' 'dbus'
+         'xdg-desktop-portal' 'hicolor-icon-theme')
+makedepends=('cmake' 'ninja' 'pkgconf')
+options=('!debug')
+# The bundled build deps are the versions pinned in CMakeLists.txt, handed
+# to FetchContent as unpacked source dirs so the build never hits the network.
+_imgui=1.92.0
+_json=3.11.3
+_catch2=3.7.1
+_nfd=1.3.0
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
+        "imgui-$_imgui.tar.gz::https://github.com/ocornut/imgui/archive/refs/tags/v$_imgui.tar.gz"
+        "nlohmann-json-$_json.tar.xz::https://github.com/nlohmann/json/releases/download/v$_json/json.tar.xz"
+        "catch2-$_catch2.tar.gz::https://github.com/catchorg/Catch2/archive/refs/tags/v$_catch2.tar.gz"
+        "nfd-$_nfd.tar.gz::https://github.com/btzy/nativefiledialog-extended/archive/refs/tags/v$_nfd.tar.gz")
+sha256sums=('bc43d4468163c00f9afea242a8f9875e217bbab3249b6a44e57ac9fcfa953696'
+            '42250c45df2736bcef867ae4ff404d138e5135cd36466c63143b1ea3b1c81091'
+            'd6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d'
+            'c991b247a1a0d7bb9c39aa35faf0fe9e19764213f28ffba3109388e62ee0269c'
+            '2fea19102cf4d5283a80fb87a784792166988e85bb92baa962d34f72b22dcc1a')
 
 build() {
+  cmake -S "Simple-Lossless-Video-Trimmer-$pkgver" -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+    -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+    -DFETCHCONTENT_SOURCE_DIR_IMGUI="$srcdir/imgui-$_imgui" \
+    -DFETCHCONTENT_SOURCE_DIR_JSON="$srcdir/json" \
+    -DFETCHCONTENT_SOURCE_DIR_CATCH2="$srcdir/Catch2-$_catch2" \
+    -DFETCHCONTENT_SOURCE_DIR_NFD="$srcdir/nativefiledialog-extended-$_nfd"
   cmake --build build
 }
 
 check() {
+  # Includes real exports through the installed ffmpeg (about a minute).
   ctest --test-dir build --output-on-failure
 }
 
