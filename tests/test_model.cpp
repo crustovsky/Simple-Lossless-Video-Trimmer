@@ -140,6 +140,26 @@ TEST_CASE("segment_at") {
 
 // --- sidecar ------------------------------------------------------------
 
+TEST_CASE("sidecar save goes through a temp file") {
+    TmpDir tmp;
+    Model m = model_for(tmp);
+    m.split(0, 300);
+    m.save();
+    fs::path sidecar = tmp.path / "rec.mp4.json";
+    CHECK(fs::exists(sidecar));
+    CHECK(!fs::exists(tmp.path / "rec.mp4.json.tmp"));
+
+    // A save that can't write must leave the last good sidecar alone
+    // (blocked here by a directory squatting on the temp name).
+    fs::create_directory(tmp.path / "rec.mp4.json.tmp");
+    m.split(1, 600);
+    CHECK_THROWS(m.save());
+    CHECK(m.dirty);
+    Model m2 = model_for(tmp);
+    CHECK(m2.load_sidecar());
+    CHECK(spans(m2) == Spans{{0, 300}, {300, 900}});
+}
+
 TEST_CASE("sidecar round trip") {
     TmpDir tmp;
     Model m = model_for(tmp);

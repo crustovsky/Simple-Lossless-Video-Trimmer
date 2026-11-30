@@ -157,12 +157,20 @@ std::string Model::to_json() const {
 
 std::string Model::save() {
     std::string path = sidecar_path(source);
-    std::ofstream f(path);
+    // Write a temp file and rename it into place: a full disk or a crash
+    // mid-write must not truncate the sidecar that holds the last good
+    // edits.
+    std::string tmp = path + ".tmp";
+    std::ofstream f(tmp);
     if (!f)
         throw std::runtime_error("Cannot write sidecar " + path);
     f << to_json();
-    if (!f.good())
+    f.close();
+    std::error_code ec;
+    if (f.fail() || (fs::rename(tmp, path, ec), ec)) {
+        fs::remove(tmp, ec);
         throw std::runtime_error("Failed writing sidecar " + path);
+    }
     dirty = false;
     return path;
 }
