@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -176,10 +177,86 @@ std::vector<std::string> encode_args(const VideoInfo &info) {
 // copies. -frames:v bounds the output by an exact frame count;
 // duration-based cuts overshoot by a frame or two under B-frame
 // reordering, which would double-count frames across a splice boundary.
-void render_part(const std::string &source, const Part &part,
+// The source timestamp of the first video packet a stream copy seeked to
+// `seek` would write: one packet through -copyts, read back from framecrc.
+std::optional<double> copy_landing(const std::string &source, double seek,
+                                   const std::atomic<bool> *cancel) {
+    bool cancelled = false;
+    subprocess::RunResult r = subprocess::run_streaming(
+        {paths::binary_path("ffmpeg"), "-v", "error", "-ss",
+         fmt_seconds(seek), "-i", source, "-map", "0:v:0", "-c", "copy",
+         "-copyts", "-frames:v", "1", "-f", "framecrc", "-"},
+        nullptr, cancel, &cancelled);
+    if (cancelled)
+        throw ExportCancelled();
+    if (r.status != 0)
+        return std::nullopt;
+    double tb = 0.0;
+    std::istringstream lines(r.out);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (line.starts_with("#tb 0:"))
+            tb = parse_rate(strip(line.substr(6)));
+        if (line.empty() || line[0] == '#')
+            continue;
+        // "stream, dts, pts, duration, size, crc"
+        size_t c1 = line.find(','), c2 = line.find(',', c1 + 1),
+               c3 = line.find(',', c2 + 1);
+        if (c3 == std::string::npos || tb <= 0.0)
+            return std::nullopt;
+        try {
+            return std::stod(line.substr(c2 + 1, c3 - c2 - 1)) * tb;
+        } catch (const std::exception &) {
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
+// The -ss value that makes a stream copy start exactly on the keyframe at
+// part.start, or nothing if no candidate does. An input seek only promises
+// "a keyframe near here": for containers that don't seek by PTS (Matroska)
+// ffmpeg backs the target off by 3/23s when the stream has B-frames, and
+// the copy then starts a whole GOP early: right frame count, wrong
+// frames. The back-off also differs by release (3/23s in ffmpeg 9, about
+// a frame more in 6 and 7). Rather than model ffmpeg's seek rules per
+// container and version, try a few targets from the keyframe itself to
+// half a second past it and keep the first that provably lands on it. A
+// target that overshoots into the next GOP fails the check like any
+// other.
+std::optional<double> verified_copy_seek(const std::string &source,
+                                         const Part &part,
+                                         const VideoInfo &info,
+                                         const std::atomic<bool> *cancel) {
+    const double want = part.start + info.video_start;
+    for (double past : {0.0, 3.0 / 23.0 + 0.001, 0.2, 0.3, 0.5}) {
+        const double seek = part.start + past;
+        std::optional<double> pts = copy_landing(source, seek, cancel);
+        if (pts && std::abs(*pts - want) < 0.5 / info.fps)
+            return seek;
+    }
+    return std::nullopt;
+}
+
+void render_part(const std::string &source, const Part &planned,
                  const VideoInfo &info, const std::string &ts_path,
                  const std::atomic<bool> *cancel,
                  const std::function<void(int)> &on_frame) {
+    Part part = planned;
+    if (!part.reencode) {
+        if (std::optional<double> seek =
+                verified_copy_seek(source, part, info, cancel)) {
+            part.start = *seek;
+        } else {
+            // Correct beats lossless: a body that can't be proven to start
+            // on its keyframe is re-encoded like the head and tail.
+            std::fprintf(stderr,
+                         "trimmer: no exact copy seek to %.3fs; "
+                         "re-encoding that part\n",
+                         part.start);
+            part.reencode = true;
+        }
+    }
     std::vector<std::string> cmd = {
         paths::binary_path("ffmpeg"), "-v", "error", "-y",
         // Don't bake the display rotation into the pixels: keep re-encoded
@@ -195,7 +272,12 @@ void render_part(const std::string &source, const Part &part,
     } else {
         cmd.insert(cmd.end(), {"-c", "copy"});
     }
-    cmd.insert(cmd.end(), {"-map", "0", "-f", "mpegts", ts_path});
+    // The first video stream plus all audio. MPEG-TS intermediates can't
+    // take text subtitles, data tracks or cover art, and a re-encoded
+    // part has no encoder for them ("Encoder not found"); probe() reports
+    // what gets left out so the UI can say so at load.
+    cmd.insert(cmd.end(), {"-map", "0:v:0", "-map", "0:a?", "-f", "mpegts",
+                           ts_path});
     run_ffmpeg(std::move(cmd), cancel, on_frame);
 }
 
@@ -247,14 +329,27 @@ std::string part_path_for(const std::string &out_path) {
         .string();
 }
 
+// Holds the MPEG-TS intermediates, which add up to about the size of the
+// whole output. They go in a hidden dir next to the output: the system
+// temp dir is commonly a RAM-backed tmpfs that an hour-long recording
+// overflows. Falls back to the system temp dir when the output dir can't
+// take it (read-only, or a '|' in its path, which the concat: protocol
+// would read as a separator).
 struct TempDir {
     fs::path path;
-    TempDir() {
-        std::string tmpl =
-            (fs::temp_directory_path() / "trimmer-export-XXXXXX").string();
-        if (!mkdtemp(tmpl.data()))
+    explicit TempDir(const fs::path &out_dir) {
+        if (out_dir.string().find('|') == std::string::npos &&
+            try_create(out_dir / ".trimmer-export-XXXXXX"))
+            return;
+        if (!try_create(fs::temp_directory_path() / "trimmer-export-XXXXXX"))
             throw std::runtime_error("Could not create temp directory");
+    }
+    bool try_create(const fs::path &tmpl_path) {
+        std::string tmpl = tmpl_path.string();
+        if (!mkdtemp(tmpl.data()))
+            return false;
         path = tmpl;
+        return true;
     }
     ~TempDir() {
         std::error_code ec;
@@ -309,9 +404,10 @@ VideoInfo probe(const std::string &source,
         "-v", "error",
         "-show_entries",
         "stream=codec_type,codec_name,r_frame_rate,avg_frame_rate,nb_frames,"
+        "start_time,"
         "bit_rate,pix_fmt,"
         "color_range,color_space,color_primaries,color_transfer:"
-        "stream_side_data=rotation:format=duration",
+        "stream_side_data=rotation:format=duration,format_name",
         "-of", "json",
         source,
         },
@@ -320,24 +416,36 @@ VideoInfo probe(const std::string &source,
     // Named so the vstream/astream pointers below don't dangle.
     json streams = data.value("streams", json::array());
     const json *vstream = nullptr, *astream = nullptr;
+    std::map<std::string, int> dropped;  // stream kinds the export omits
     for (const json &s : streams) {
         std::string type = s.value("codec_type", "");
         if (type == "video" && !vstream)
             vstream = &s;
         else if (type == "audio" && !astream)
             astream = &s;
+        else if (type != "audio")
+            dropped[type.empty() ? "unknown" : type]++;
     }
     if (!vstream)
         throw std::runtime_error("No video stream found in " + source);
 
     VideoInfo info;
     info.fps = parse_rate(vstream->value("r_frame_rate", "0/0"));
-    info.duration = std::stod(data["format"].value("duration", "0"));
+    // parse_rate also copes with a missing or "N/A" duration (0), which
+    // the frame-count check in the loader then reports clearly.
+    info.duration = parse_rate(
+        data.value("format", json::object()).value("duration", "0"));
     std::string nb = vstream->value("nb_frames", "");
     info.total_frames = all_digits(nb) ? std::stoi(nb)
                                        : static_cast<int>(std::lround(
                                              info.duration * info.fps));
     info.vcodec = vstream->value("codec_name", "");
+    for (const auto &[type, n] : dropped)
+        info.dropped_streams += (info.dropped_streams.empty() ? "" : ", ") +
+                                std::to_string(n) + " " + type;
+    info.video_start = parse_rate(vstream->value("start_time", "0"));
+    info.container =
+        data.value("format", json::object()).value("format_name", "");
     if (astream)
         info.acodec = astream->value("codec_name", "");
 
@@ -397,6 +505,7 @@ std::vector<double> keyframes(const std::string &source,
         },
         cancel);
     std::vector<double> times;
+    std::optional<double> first_pts;  // earliest video packet = frame 0
     std::istringstream lines(out);
     std::string line;
     while (std::getline(lines, line)) {
@@ -405,10 +514,22 @@ std::vector<double> keyframes(const std::string &source,
             continue;
         std::string pts_time = line.substr(0, comma);
         std::string flags = line.substr(comma + 1);
-        if (flags.find('K') != std::string::npos && !pts_time.empty() &&
-            pts_time != "N/A")
-            times.push_back(std::stod(pts_time));
+        if (pts_time.empty() || pts_time == "N/A")
+            continue;
+        double t = std::stod(pts_time);
+        if (!first_pts || t < *first_pts)
+            first_pts = t;
+        if (flags.find('K') != std::string::npos)
+            times.push_back(t);
     }
+    // Frame numbers, mpv positions and ffmpeg's input -ss all count from
+    // the start of the file, but packet timestamps are absolute: MPEG-TS
+    // recordings start at an arbitrary offset (often ~1.4s). Rebase onto
+    // the first video frame, or every copy boundary lands that many
+    // frames late and the copied body holds the wrong frames.
+    if (first_pts)
+        for (double &t : times)
+            t -= *first_pts;
     std::sort(times.begin(), times.end());
     return times;
 }
@@ -440,7 +561,13 @@ std::vector<Part> plan_segment(int in_frame, int out_frame, double fps,
     return parts;
 }
 
+bool seeks_imprecisely(const VideoInfo &info) {
+    return info.container == "mpegts" || info.container == "mpeg";
+}
+
 void assert_supported(const VideoInfo &info) {
+    if (seeks_imprecisely(info))
+        throw std::runtime_error(IMPRECISE_SOURCE_ERROR);
     if (!TS_VIDEO.contains(info.vcodec))
         throw std::runtime_error(
             "Export doesn't support video codec '" + info.vcodec +
@@ -488,7 +615,13 @@ bool is_open_gop(const std::string &source, const std::string &vcodec,
                r.err.find("(RASL_N)") != std::string::npos ||
                r.err.find("(RASL_R)") != std::string::npos ||
                r.err.find("(BLA") != std::string::npos;
-    return r.err.find("recovery_point") != std::string::npos;
+    // The trace wording changed across ffmpeg releases ("Recovery Point"
+    // heading in 9.x); the syntax element name is the stable part. x264
+    // only emits the SEI on non-IDR keyframes, so closed-GOP streams have
+    // none.
+    return r.err.find("recovery_frame_cnt") != std::string::npos ||
+           r.err.find("Recovery Point") != std::string::npos ||
+           r.err.find("recovery_point") != std::string::npos;
 }
 
 std::vector<std::string> separate_output_paths(const std::string &source,
@@ -520,7 +653,7 @@ std::vector<std::string> export_separate(
     int total = total_frames_planned(plans);
     int done = 0;
 
-    TempDir tmp;
+    TempDir tmp{fs::absolute(out_dir)};
     // Write every segment to a hidden .part name first and rename the
     // whole batch into place only once all of them rendered: a cancelled
     // or failed run then leaves no mix of new and stale outputs behind.
@@ -567,7 +700,7 @@ std::string export_merged(const std::string &source,
     int total = total_frames_planned(plans);
     int done = 0;
 
-    TempDir tmp;
+    TempDir tmp{fs::absolute(out_path).parent_path()};
     std::vector<std::string> all_parts;
     for (size_t i = 0; i < plans.size(); i++) {
         std::string label = "Segment " + std::to_string(i + 1) + " of " +

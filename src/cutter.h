@@ -37,6 +37,11 @@ struct VideoInfo {
     bool vfr = false;    // variable frame rate: frame<->time mapping drifts
     bool open_gop = false;  // set by the loader via is_open_gop()
     std::optional<int64_t> bit_rate;  // video stream bitrate, bits/s
+    std::string container;  // ffprobe format_name, e.g. "mpegts"
+    double video_start = 0.0;  // timestamp of the first video frame, seconds
+    // Streams the export leaves out (it carries the first video stream
+    // and the audio), e.g. "1 data, 2 subtitle"; empty when none.
+    std::string dropped_streams;
 };
 
 struct Part {
@@ -85,7 +90,17 @@ std::vector<double> keyframes(const std::string &source,
 std::vector<Part> plan_segment(int in_frame, int out_frame, double fps,
                                const std::vector<double> &kfs);
 
-// Fail loudly if the source codecs can't go through the TS splice.
+// MPEG transport and program streams (.ts/.m2ts, .mpg/.vob) have no seek
+// index: ffmpeg guesses a byte position, and both re-encoded and copied
+// parts then start on some nearby keyframe instead of the requested
+// frame. They are refused; the same streams cut exactly once remuxed.
+bool seeks_imprecisely(const VideoInfo &info);
+inline constexpr const char *IMPRECISE_SOURCE_ERROR =
+    "MPEG-TS/PS recordings (.ts, .m2ts, .mpg) can't be cut frame-exactly: "
+    "ffmpeg seeks them imprecisely. Remux first: "
+    "ffmpeg -i in.ts -c copy out.mkv";
+
+// Fail loudly if the source can't go through the frame-exact TS splice.
 void assert_supported(const VideoInfo &info);
 
 // Whether the stream uses open GOPs, which can't be copy-spliced cleanly.

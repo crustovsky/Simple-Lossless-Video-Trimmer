@@ -6,12 +6,28 @@ on:
   pull_request:
 
 jobs:
-  linux:
+  # Oldest supported toolchain and ffmpeg (6.1). ffmpeg is installed for
+  # the export_e2e test, which cuts real clips and checks every frame.
+  ubuntu:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends
           cmake ninja-build pkg-config libglfw3-dev libmpv-dev libepoxy-dev libdbus-1-dev
+          ffmpeg
+      - run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+
+  # What AUR users actually build against: current ffmpeg, mpv, glfw, gcc
+  # and cmake. An ffmpeg release changing its behaviour shows up here.
+  arch:
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel cmake ninja git
+          glfw mpv libepoxy libglvnd dbus ffmpeg
+      - uses: actions/checkout@v4
       - run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure

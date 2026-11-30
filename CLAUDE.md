@@ -135,15 +135,56 @@ inside.
    flags VFR (avg vs nominal rate differing >0.5%) and the UI warns on
    load suggesting a CFR remux. Timestamp-based positions are deliberately
    not attempted.
+7. **A copy seek is verified before it is used.** An input `-ss` only
+   promises "a keyframe near here". For containers that don't seek by
+   PTS (Matroska, so every OBS recording) ffmpeg backs the target off
+   by 3/23s when the stream has B-frames, and a stream copy then starts
+   a whole GOP early: right frame count, wrong frames. Each copy part
+   first sends one packet through `-copyts -f framecrc` and reads back
+   where it landed; a few targets from the keyframe to half a second
+   past it are tried (the back-off is 3/23s in ffmpeg 9, about a frame
+   more in 6 and 7), and a body with no provably exact seek is
+   re-encoded instead (`verified_copy_seek`). Never model ffmpeg's seek
+   rules by container or version.
+8. **MPEG-TS and MPEG-PS sources are refused** (`seeks_imprecisely`,
+   message suggests a remux to mkv, also shown at load). They have no
+   seek index, so re-encoded parts start on the next keyframe and
+   copied ones wherever the byte guess lands; nothing short of decoding
+   from the start is exact. The same streams in mkv/mp4 cut fine.
+9. **Keyframe times are rebased onto the first video frame** (packet
+   timestamps are absolute; frame numbers, mpv and `-ss` count from the
+   file start). Zero for mp4/mkv, which is why it went unnoticed.
+10. **The H.264 open-GOP check greps for `recovery_frame_cnt`**, the
+    syntax element name, not the section heading: ffmpeg 9 renamed the
+    heading in `trace_headers` output ("Recovery Point") and the old
+    `recovery_point` match silently classified every open-GOP H.264
+    source as closed.
+11. **Parts map the first video stream and the audio only**
+    (`-map 0:v:0 -map 0:a?`). Subtitle, data and cover-art streams
+    can't go through the TS intermediates (a re-encoded part dies with
+    "Encoder not found"); `VideoInfo::dropped_streams` names what is
+    left out and the UI says so at load.
+
+**Verify content, not counts.** Findings 7 to 10 all shipped while
+exports had exactly the right number of frames. `ctest` runs
+`export_e2e` (`tests/e2e.sh` + `tests/e2e_export.cpp`): generated clips
+per codec/container, every stream-copied frame compared by `-f
+framemd5` hash with the source frame it must be, every frame
+(re-encoded ones too) matched by picture against its neighbourhood in
+the source. Add a clip there for any new source type before trusting
+it. Decode test clips with `-fps_mode passthrough`, or ffmpeg's frame
+duplication fakes offsets.
 
 Re-encode params: source codec family (libx264/libx265/...), matched
 pix_fmt + colour tags, CRF 18 VBV-capped at 1.5x source video bitrate when
 ffprobe reports one. Codec scope is TS-carriable only: video
 h264/hevc/mpeg1-2, audio aac/ac3/eac3/mp3/mp2; anything else fails loudly.
-MPEG-1/2 sources re-encode via the native mpeg1video/mpeg2video encoders
-(-q:v 2) and are conservatively treated as open-GOP, so their segments
+MPEG-1/2 video re-encodes via the native mpeg1video/mpeg2video encoders
+(-q:v 2) and is conservatively treated as open-GOP, so its segments
 re-encode whole (the header scan in finding 5 only parses h264/hevc; the
-Python app would copy-splice them and risk a silent bad splice).
+Python app would copy-splice them and risk a silent bad splice). That
+covers MPEG-2 in mkv/mp4; in its usual .mpg/.ts containers the source is
+refused (finding 8).
 
 **Verifying exports:** check with `ffmpeg -v error -i FILE -f null -` and/or
 `mpv --vo=gpu-next FILE`; the `dmabuf-wayland` VO refuses valid 10-bit HDR
@@ -341,7 +382,37 @@ Simple-Lossless-Video-Trimmer-python with a reference README. PKGBUILD
 sha256 pinned from the public tag tarball, validated with a local
 makepkg run.
 
-**Remaining**: submit the PKGBUILD to the AUR (generate .SRCINFO, push
-to ssh://aur@aur.archlinux.org/simple-lossless-video-trimmer.git; needs
-the AUR account SSH key). Optional: clean-chroot makepkg (devtools) as
-belt and braces.
+**Staleness review** (2026-11-30, three months after v0.2.0, system
+now on ffmpeg 9.1 / mpv 0.42 / glfw 3.5.1 / gcc 16): builds and unit
+tests were still green, but checking exports by content instead of
+frame count turned up findings 7 to 11 above; closed-GOP H.264/HEVC in
+mkv with B-frames, open-GOP H.264, and every .ts/.mpg source had been
+exporting wrong frames. Also fixed: closing the window with unsaved
+edits now asks (Save / Discard / Cancel, as the Python app does), a
+merged export whose name gained an extension confirms before replacing
+an existing file, the sidecar is written via temp file + rename,
+export intermediates live in a hidden dir next to the output instead
+of a tmpfs /tmp, children get /dev/null as stdin (ffmpeg read keys
+from the launching terminal), a failed `.peaks` write no longer
+discards the waveform, the window hides before shutdown joins, a CLI
+path is made absolute (ffmpeg read `-clip.mp4` as an option), and
+bare-key shortcuts ignore Alt/Super chords. NFD moved to v1.3.0 (CMake
+dropped the old minimum-version syntax; 1.4 would add a
+wayland-protocols dependency). CI gained an Arch container job (the
+AUR toolchain; Ubuntu keeps covering ffmpeg 6.1) and release.yml pins
+the bundled BtbN ffmpeg to a checksummed release-branch build and runs
+the export test against it. The PKGBUILD lists the four FetchContent
+deps in `source=()` with checksums and configures in build()
+(prepare() gets no makepkg flags, which cost the binary its
+RELRO/fortify hardening); it builds with the network unshared.
+
+**Known limitation**: audio is cut at packet granularity, so each join
+carries a 1-2 frame (20-40 ms) audio overlap. mp4/mkv muxers absorb it;
+a `.ts` output keeps the non-monotonic timestamps (players cope,
+`ffmpeg -f null` warns). No drift accumulates.
+
+**Remaining**: tag the release carrying the review fixes, pin its
+sha256 in `packaging/PKGBUILD`, then submit to the AUR following the
+aur-c64uv / aur-superfar pattern (sibling clone `../aur-simple-lossless-video-trimmer`,
+copy the PKGBUILD, `makepkg --printsrcinfo > .SRCINFO`, commit; the
+maintainer runs the push, the AUR key has a passphrase).

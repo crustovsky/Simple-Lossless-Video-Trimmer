@@ -1,7 +1,7 @@
 # Final hand-test checklist (pre-tag)
 
 One full pass of this list on a real recording (plus the noted synthetic
-cases) is the gate for tagging v0.2.0 and flipping the repo public.
+cases) is the gate for tagging a release and flipping the repo public.
 Automated coverage (ctest, CI, export e2e) already guards the logic; this
 list is only what needs human eyes and hands.
 
@@ -20,6 +20,10 @@ list is only what needs human eyes and hands.
       cancel mid-scan works, window title updates on success.
 - [ ] Ctrl+O with unsaved edits: discard-changes modal; cancel keeps
       the current session intact.
+- [ ] Closing the window with unsaved edits: Save / Discard / Cancel
+      prompt; Cancel keeps the session, Save writes the sidecar and
+      quits, a clean session quits without asking. Also mid-export:
+      the export cancels, then the prompt appears.
 - [ ] A VFR file shows the [VFR] indicator and the load warning.
 - [ ] An unsupported-codec file (e.g. VP9/Opus) loads and previews fine
       (parity with the Python app; only TS-carriable codecs export), and
@@ -64,7 +68,15 @@ list is only what needs human eyes and hands.
 ## Export
 
 - [ ] Ctrl+E merged: suggested `<stem>_trimmed<ext>`, extension appended
-      if missing, refuses the source as target.
+      if missing, refuses the source as target. Typing a bare name whose
+      extended form already exists asks before overwriting.
+- [ ] A `.ts` or `.mpg` recording loads with the red "can't be cut
+      frame-exactly, remux first" status and export refuses it.
+- [ ] An mkv with a subtitle track loads with the "keeps video and
+      audio only" status and exports.
+- [ ] `ctest` passes including `export_e2e` (frame-by-frame content
+      check of real exports); on a real recording, spot-check a cut
+      against the picture, not just the frame count.
 - [ ] Ctrl+Shift+E separate: folder picker, overwrite-confirmation modal
       when files exist.
 - [ ] Progress modal counts frames and labels parts; cancel mid-export
@@ -86,7 +98,7 @@ list is only what needs human eyes and hands.
 ## Release steps (after the list above is green)
 
 1. CI green on the tagged commit.
-2. `git tag v0.2.0 && git push origin v0.2.0`; release.yml publishes the
+2. `git tag vX.Y.Z && git push origin vX.Y.Z`; release.yml publishes the
    static tarball on the GitHub Release.
 3. Download the release tarball, test on a machine without dev packages.
 4. Flip the repo public (the source-tarball URL the PKGBUILD pins does

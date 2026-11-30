@@ -360,8 +360,13 @@ int main(int argc, char **argv) {
     std::mutex export_label_mu;
     std::string export_label;
     std::future<std::string> export_future;
-    std::string pending_sep_dir;  // separate export awaiting the
-    std::vector<std::string> pending_overwrites;  // overwrite confirmation
+    // An export awaiting the overwrite confirmation: the folder of a
+    // separate export or the file of a merged one, plus the names at risk.
+    std::string pending_export_target;
+    bool pending_export_merged = false;
+    std::vector<std::string> pending_overwrites;
+    // The window's close button was pressed with unsaved edits.
+    bool pending_close = false;
     // Native dialogs run on a worker thread: the portal call blocks until
     // the user picks, and a blocked main loop stops answering Wayland
     // pings (the compositor then flags the app as frozen). The loop keeps
@@ -459,12 +464,13 @@ int main(int argc, char **argv) {
                 nfdchar_t *out = nullptr;
                 switch (kind) {
                 case Dialog::Open: {
-                    // Same list as the Python app's open dialog; the portal
-                    // adds an all-files option by itself. Keeps project
+                    // The Python app's list plus m4v; the portal adds an
+                    // all-files option by itself. Keeps project
                     // .json sidecars out of sight: they are restored by
                     // opening the video, never opened directly.
                     nfdfilteritem_t filter[] = {
-                        {"Video files", "mp4,mkv,mov,webm,avi"}};
+                        {"Video files",
+                         "mp4,mkv,mov,webm,avi,m4v"}};
                     o.res = NFD_OpenDialog(&out, filter, 1, def_dir);
                     break;
                 }
@@ -517,9 +523,20 @@ int main(int argc, char **argv) {
         vinfo = res.vinfo;
         kfs = std::move(res.kfs);
         model.emplace(loading_path, vinfo.fps, vinfo.total_frames);
+        // Say up front what an export will not carry; finding out after
+        // an hour of cutting is too late.
+        std::string note;
+        if (!vinfo.dropped_streams.empty())
+            note = "Export keeps video and audio only (leaves out " +
+                   vinfo.dropped_streams + ").";
         try {
             if (model->load_sidecar())
-                set_status("Restored edits from sidecar.");
+                note = "Restored edits from sidecar." +
+                       (note.empty() ? "" : " " + note);
+            if (cutter::seeks_imprecisely(vinfo))
+                set_status(cutter::IMPRECISE_SOURCE_ERROR, true);
+            else if (!note.empty())
+                set_status(note);
         } catch (const std::exception &e) {
             std::fprintf(stderr, "trimmer: %s (ignoring sidecar)\n",
                          e.what());
@@ -582,7 +599,7 @@ int main(int argc, char **argv) {
                 begin_load(std::move(o.path));
             break;
         case Dialog::ExportMerged: {
-            std::string target = std::move(o.path);
+            std::string target = o.path;
             // ffmpeg picks the muxer from the extension at the very end
             // of the render; a bare name would waste the whole run.
             if (!std::filesystem::path(target).has_extension())
@@ -596,7 +613,16 @@ int main(int argc, char **argv) {
             }
             last_export_dir =
                 std::filesystem::path(target).parent_path().string();
-            start_export(true, std::move(target));
+            // The save dialog confirmed the name as typed; with the
+            // extension added it may be a different, existing file.
+            if (target != o.path && std::filesystem::exists(target, ec)) {
+                pending_overwrites = {
+                    std::filesystem::path(target).filename().string()};
+                pending_export_target = std::move(target);
+                pending_export_merged = true;
+            } else {
+                start_export(true, std::move(target));
+            }
             break;
         }
         case Dialog::ExportSeparate: {
@@ -619,7 +645,8 @@ int main(int argc, char **argv) {
             if (existing.empty()) {
                 start_export(false, std::move(o.path));
             } else {
-                pending_sep_dir = std::move(o.path);
+                pending_export_target = std::move(o.path);
+                pending_export_merged = false;
                 pending_overwrites = std::move(existing);
             }
             break;
@@ -629,15 +656,33 @@ int main(int argc, char **argv) {
         }
     };
 
-    if (path)
-        begin_load(path);
-    else if (nfd_ok)
+    if (path) {
+        // Absolute, so ffmpeg can't read a relative name as an option
+        // ("-clip.mp4") or a protocol ("ep1: title.mp4").
+        std::error_code ec;
+        std::filesystem::path abs = std::filesystem::absolute(path, ec);
+        begin_load(ec ? std::string(path) : abs.string());
+    } else if (nfd_ok)
         pending_dialog = Dialog::Open;  // dialog right after the first frame
     else
         die("usage: trimmer VIDEO [--smoke] (no file dialog available)");
 
+    bool mpv_quit = false;  // mpv shut down by itself: no prompts
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
+        // Closing with unsaved edits asks first (as the Python app does).
+        // Work in flight is cancelled so the prompt isn't stuck behind
+        // its modal.
+        if (glfwWindowShouldClose(win) && !mpv_quit && !smoke && model &&
+            model->dirty) {
+            glfwSetWindowShouldClose(win, GLFW_FALSE);
+            pending_close = true;
+            export_cancel = true;
+            load_cancel = true;
+            pending_open_path.clear();
+            pending_export_target.clear();
+            pending_overwrites.clear();
+        }
         for (;;) {
             mpv_event *ev = mpv_wait_event(mpv, 0);
             if (ev->event_id == MPV_EVENT_NONE)
@@ -646,6 +691,7 @@ int main(int argc, char **argv) {
                 auto *m = static_cast<mpv_event_log_message *>(ev->data);
                 std::fprintf(stderr, "mpv: [%s] %s", m->prefix, m->text);
             } else if (ev->event_id == MPV_EVENT_SHUTDOWN) {
+                mpv_quit = true;
                 glfwSetWindowShouldClose(win, GLFW_TRUE);
             }
         }
@@ -724,10 +770,10 @@ int main(int argc, char **argv) {
         // Modals block mouse input on the rest of the window by themselves,
         // but our key handling reads ImGui IO directly, so gate it too.
         const bool modal_up = export_future.valid() ||
-                              !pending_sep_dir.empty() ||
+                              !pending_export_target.empty() ||
                               load_future.valid() ||
                               !pending_open_path.empty() ||
-                              dialog_future.valid();
+                              pending_close || dialog_future.valid();
         // Ctrl+O works with or without a loaded file.
         if (!io.WantTextInput && !modal_up && io.KeyCtrl &&
             ImGui::IsKeyPressed(ImGuiKey_O, false))
@@ -743,6 +789,9 @@ int main(int argc, char **argv) {
         if (!io.WantTextInput && !modal_up && model &&
             !timeline.gesture_active()) {
             const bool ctrl = io.KeyCtrl, shift = io.KeyShift;
+            // Alt/Super chords belong to the compositor or window manager;
+            // one that leaks through must not razor or delete.
+            const bool foreign_mod = io.KeyAlt || io.KeySuper;
             // Each key is checked independently, not an else-chain: two
             // keys landing in the same UI frame (easy during a seek stall)
             // must both fire, not drop the later one.
@@ -760,7 +809,7 @@ int main(int argc, char **argv) {
             if (ctrl && ImGui::IsKeyPressed(ImGuiKey_E, false))
                 pending_dialog = shift ? Dialog::ExportSeparate
                                        : Dialog::ExportMerged;
-            if (!ctrl) {
+            if (!ctrl && !foreign_mod) {
                 if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
                     reset_shuttle();
                     const char *cmd[] = {"cycle", "pause", nullptr};
@@ -934,7 +983,7 @@ int main(int argc, char **argv) {
         // at 8x when the content is repetitive.
         // (also hidden when mpv paused itself, e.g. at EOF)
         if (model && shuttle_dir != 0 && !paused) {
-            char shuttle_buf[16];
+            char shuttle_buf[32];
             std::snprintf(shuttle_buf, sizeof shuttle_buf, "%s %gx",
                           shuttle_dir < 0 ? "<<" : ">>", shuttle_speed);
             ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "%s",
@@ -1135,8 +1184,42 @@ int main(int argc, char **argv) {
             }
         }
 
-        // Overwrite confirmation for the per-segment export names.
-        if (!pending_sep_dir.empty()) {
+        // Unsaved edits guard on window close. Waits for cancelled work to
+        // wind down first: modals here are siblings, not a stack.
+        if (pending_close && !export_future.valid() &&
+            !load_future.valid()) {
+            if (!ImGui::IsPopupOpen("Unsaved edits"))
+                ImGui::OpenPopup("Unsaved edits");
+            if (ImGui::BeginPopupModal("Unsaved edits", nullptr,
+                                       ImGuiWindowFlags_AlwaysAutoResize)) {
+                ImGui::Text("Save your edits to %s before closing?",
+                            base_name.c_str());
+                if (ImGui::Button("Save")) {
+                    do_save();  // on failure stays dirty and shows why
+                    if (!model->dirty)
+                        glfwSetWindowShouldClose(win, GLFW_TRUE);
+                    pending_close = false;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Discard")) {
+                    model->dirty = false;
+                    glfwSetWindowShouldClose(win, GLFW_TRUE);
+                    pending_close = false;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel")) {
+                    pending_close = false;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+        }
+
+        // Overwrite confirmation for export names the save dialog didn't
+        // already confirm.
+        if (!pending_export_target.empty()) {
             if (!ImGui::IsPopupOpen("Overwrite files?"))
                 ImGui::OpenPopup("Overwrite files?");
             if (ImGui::BeginPopupModal("Overwrite files?", nullptr,
@@ -1145,14 +1228,15 @@ int main(int argc, char **argv) {
                 for (const std::string &name : pending_overwrites)
                     ImGui::BulletText("%s", name.c_str());
                 if (ImGui::Button("Overwrite")) {
-                    start_export(false, std::move(pending_sep_dir));
-                    pending_sep_dir.clear();
+                    start_export(pending_export_merged,
+                                 std::move(pending_export_target));
+                    pending_export_target.clear();
                     pending_overwrites.clear();
                     ImGui::CloseCurrentPopup();
                 }
                 ImGui::SameLine();
                 if (ImGui::Button("Cancel")) {
-                    pending_sep_dir.clear();
+                    pending_export_target.clear();
                     pending_overwrites.clear();
                     ImGui::CloseCurrentPopup();
                 }
@@ -1191,13 +1275,17 @@ int main(int argc, char **argv) {
     peaks_cancel = true;
     export_cancel = true;
     load_cancel = true;
+    // Gone from the screen first: the joins below can take a moment (or,
+    // with a system dialog still open, until the user dismisses it) and a
+    // dead window left up reads as a hang.
+    glfwHideWindow(win);
     if (export_future.valid())
         export_future.wait();
     if (load_future.valid())
         load_future.wait();
     // A dialog worker still blocked in the portal call must finish before
     // NFD_Quit tears down its dbus connection under it. (The window is
-    // already gone; the user dismisses the orphaned dialog.)
+    // already hidden; the user dismisses the orphaned dialog.)
     if (dialog_future.valid())
         dialog_future.wait();
 

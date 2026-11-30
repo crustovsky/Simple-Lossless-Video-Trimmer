@@ -117,6 +117,11 @@ RunResult run_impl(
     if (pid == 0) {
         dup2(out_pipe.w, STDOUT_FILENO);
         dup2(err_pipe.w, STDERR_FILENO);
+        // ffmpeg reads keys from an inherited terminal ('q' quits, and it
+        // switches the tty to raw mode); give children no stdin at all.
+        int nul = open("/dev/null", O_RDONLY);
+        if (nul >= 0)
+            dup2(nul, STDIN_FILENO);
         // The originals (and the read ends) are O_CLOEXEC; exec drops them.
         execvp(argv[0], argv.data());
         std::fprintf(stderr, "exec %s: %s\n", argv[0], std::strerror(errno));
