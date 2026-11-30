@@ -166,7 +166,12 @@ Peaks get(const std::string &source, const std::atomic<bool> *cancel) {
     if (std::optional<Peaks> cached = load(source))
         return *cached;
     Peaks peaks = extract(source, PEAKS_PER_SECOND, cancel);
-    save(source, peaks);
+    // The cache is an optimisation: a recording on a read-only mount
+    // still gets its waveform, it just re-extracts next time.
+    try {
+        save(source, peaks);
+    } catch (const std::exception &) {
+    }
     return peaks;
 }
 

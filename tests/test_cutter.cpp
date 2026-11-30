@@ -115,6 +115,18 @@ TEST_CASE("separate output paths naming") {
                                             "/tmp/out/rec_002.MOV"});
 }
 
+TEST_CASE("assert_supported refuses MPEG-TS/PS sources") {
+    cutter::VideoInfo info;
+    info.vcodec = "h264";
+    for (const char *container : {"mpegts", "mpeg"}) {
+        info.container = container;
+        CHECK_THROWS_WITH(cutter::assert_supported(info),
+                          Catch::Matchers::ContainsSubstring("Remux first"));
+    }
+    info.container = "matroska,webm";
+    CHECK_NOTHROW(cutter::assert_supported(info));
+}
+
 TEST_CASE("assert_supported gates on TS-carriable codecs") {
     cutter::VideoInfo info;
     info.vcodec = "h264";

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(trimmer VERSION 0.2.0 LANGUAGES CXX)
+project(trimmer VERSION 0.2.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -31,7 +31,7 @@ FetchContent_Declare(
 FetchContent_Declare(
   nfd
   GIT_REPOSITORY https://github.com/btzy/nativefiledialog-extended.git
-  GIT_TAG v1.2.1
+  GIT_TAG v1.3.0
   GIT_SHALLOW ON
 )
 # Portal-backed dialogs on Linux (xdg-desktop-portal over dbus), no GTK
@@ -126,3 +126,15 @@ add_executable(trimmer_tests
 target_link_libraries(trimmer_tests PRIVATE trimmer_core Catch2::Catch2WithMain)
 target_compile_options(trimmer_tests PRIVATE -Wall -Wextra)
 add_test(NAME trimmer_tests COMMAND trimmer_tests)
+
+# End-to-end export check against the real ffmpeg: generated clips go
+# through probe/scan/export and every output frame is compared by hash
+# with the source frame it must be. Skips (exit 77) when ffmpeg or its
+# x264/x265 encoders are missing.
+add_executable(trimmer_e2e tests/e2e_export.cpp)
+target_link_libraries(trimmer_e2e PRIVATE trimmer_core)
+target_compile_options(trimmer_e2e PRIVATE -Wall -Wextra)
+add_test(NAME export_e2e
+         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.sh
+                 $<TARGET_FILE:trimmer_e2e> ${CMAKE_CURRENT_BINARY_DIR}/e2e)
+set_tests_properties(export_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
