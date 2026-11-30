@@ -12,6 +12,7 @@ set -u
 
 BIN=$1
 WORK=$2
+case $BIN in /*) ;; *) BIN=$PWD/$BIN ;; esac  # the script cds into WORK
 FFMPEG=${TRIMMER_FFMPEG:-ffmpeg}
 FFPROBE=${TRIMMER_FFPROBE:-ffprobe}
 
